@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Shop Sentinel",
+  "description": "Analyze e-commerce pages for dark patterns, security risks, and legitimacy signals.",
+  "version": "1.0.0",
+  "action": {
+    "default_title": "Shop Sentinel",
+    "default_popup": "index.html"
+  },
+  "permissions": ["activeTab", "storage", "scripting", "tabs", "notifications"],
+  "host_permissions": ["https://*/*", "http://*/*"],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
