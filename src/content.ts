@@ -4,6 +4,13 @@ function collectPage(): unknown {
     action: form.action || location.href,
     passwordFields: form.querySelectorAll('input[type="password"]').length,
   }))
+  const insecureResources = location.protocol === 'https:'
+    ? Array.from(document.querySelectorAll<HTMLScriptElement | HTMLImageElement | HTMLIFrameElement | HTMLLinkElement | HTMLSourceElement | HTMLMediaElement>(
+      'script[src],img[src],iframe[src],link[href],source[src],video[src],audio[src]',
+    )).map((element) => element instanceof HTMLLinkElement ? element.href : element.src)
+      .filter((resourceUrl) => resourceUrl.startsWith('http://'))
+      .slice(0, 20)
+    : []
 
   return {
     url: location.href,
@@ -15,6 +22,7 @@ function collectPage(): unknown {
     forms,
     scripts: Array.from(document.scripts).map((script) => script.src).filter(Boolean).slice(0, 100),
     iframes: document.querySelectorAll('iframe').length,
+    insecureResources,
   }
 }
 

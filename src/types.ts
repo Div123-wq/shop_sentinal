@@ -6,6 +6,7 @@ export interface Issue {
   title: string
   description: string
   severity: Severity
+  evidence?: string
 }
 
 export interface PageSnapshot {
@@ -18,9 +19,11 @@ export interface PageSnapshot {
   forms: Array<{ action: string; passwordFields: number }>
   scripts: string[]
   iframes: number
+  insecureResources?: string[]
 }
 
 export interface ScanResult {
+  analysisVersion: number
   id: string
   url: string
   domain: string

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 180" role="img" aria-labelledby="title desc">
+  <title id="title">Shopping protection illustration</title>
+  <desc id="desc">A shield protecting an online shopping bag</desc>
+  <defs>
+    <linearGradient id="bg" x1="20" y1="10" x2="230" y2="170" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#748cf1"/>
+      <stop offset="1" stop-color="#9a6de0"/>
+    </linearGradient>
+  </defs>
+  <rect width="260" height="180" rx="24" fill="url(#bg)" opacity=".16"/>
+  <circle cx="130" cy="90" r="68" fill="#fff" opacity=".28"/>
+  <path d="M130 24c27 17 47 20 62 22v45c0 36-24 60-62 76-38-16-62-40-62-76V46c15-2 35-5 62-22Z" fill="#fff" fill-opacity=".98"/>
+  <path d="M130 40c20 12 34 15 46 17v34c0 27-17 45-46 58-29-13-46-31-46-58V57c12-2 26-5 46-17Z" fill="#687be2" fill-opacity=".18"/>
+  <path d="M130 52c17 10 29 12 39 14v25c0 22-14 36-39 47-25-11-39-25-39-47V66c10-2 22-4 39-14Z" fill="#fff"/>
+  <path d="M105 91h50l-5 38h-40l-5-38Z" fill="#7a68d8"/>
+  <path d="M116 91V79a14 14 0 0 1 28 0v12" fill="none" stroke="#7a68d8" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="130" cy="108" r="5" fill="#fff"/>
+  <path d="M130 113v8" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+</svg>

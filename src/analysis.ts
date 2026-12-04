@@ -1,71 +1,108 @@
 import type { Issue, PageSnapshot, RiskLevel, ScanResult, ScanSettings } from './types'
 
-const urgency = /limited\s*(time|offer|stock|quantity)|only\s*\d+\s*(left|remaining)|act\s*now|hurry|countdown|sale\s*ends/i
-const hiddenCosts = /shipping.*(checkout|extra|fees?|cost)|taxes?.*(checkout|extra)|fees?.*(checkout|minimum)/i
-const forcedAccount = /account.*required|sign.?up.*required|create.*account.*continue/i
-const confirmation = /no,\s*i.*(don't|do not)|no thanks|maybe later/i
+export const ANALYSIS_VERSION = 2
+
+const urgencyPatterns = [
+  /\bonly\s+\d+\s+(?:left|remaining)\b/i,
+  /\blimited\s+time\s+only\b/i,
+  /\b(?:sale|offer)\s+ends?\s+(?:today|tonight|in\s+\d+\s+(?:minutes?|hours?))\b/i,
+  /\bcountdown\s+ends?\s+(?:in\s+)?\d+/i,
+]
 
 function categoryScore(issues: Issue[], category: Issue['category']): number {
   const matches = issues.filter((issue) => issue.category === category)
-  return Math.min(100, matches.reduce((sum, issue) => sum + (issue.severity === 'High' ? 45 : issue.severity === 'Medium' ? 28 : 15), 0))
+  return matches.reduce((highest, issue) => Math.max(highest, issue.severity === 'High' ? 75 : issue.severity === 'Medium' ? 45 : 20), 0)
+}
+
+function findEvidence(text: string, pattern: RegExp): string | undefined {
+  const match = pattern.exec(text)
+  if (!match || match.index === undefined) return undefined
+  const start = Math.max(0, match.index - 45)
+  const end = Math.min(text.length, match.index + match[0].length + 45)
+  return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '…' : ''}`
 }
 
 export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanResult {
   const issues: Issue[] = []
   const url = new URL(page.url)
   const domain = url.hostname.replace(/^www\./, '')
-  const combined = `${page.text} ${page.headings.join(' ')} ${page.buttons.join(' ')}`
+  const visibleText = `${page.text} ${page.headings.join(' ')} ${page.buttons.join(' ')}`
+  const securityEnabled = settings?.security !== false
+  const darkPatternsEnabled = settings?.darkPatterns !== false
+  const smartScanEnabled = settings?.smartScan !== false
 
-  if (url.protocol !== 'https:') {
-    issues.push({ category: 'Security', title: 'Unencrypted connection', description: 'The page is not using HTTPS.', severity: 'High' })
+  if (securityEnabled && url.protocol !== 'https:') {
+    issues.push({
+      category: 'Security',
+      title: 'Page is not using HTTPS',
+      description: 'The current page URL uses an unencrypted HTTP connection.',
+      severity: 'High',
+      evidence: url.href,
+    })
   }
-  if (page.text.includes('http://')) {
-    issues.push({ category: 'Security', title: 'Mixed content signal', description: 'HTTP resources or links appear on this page.', severity: 'Medium' })
+
+  if (securityEnabled && url.protocol === 'https:') {
+    const insecureResources = page.insecureResources ?? []
+    if (insecureResources.length > 0) {
+      issues.push({
+        category: 'Security',
+        title: 'Insecure resources loaded',
+        description: `${insecureResources.length} page resource${insecureResources.length === 1 ? ' uses' : 's use'} HTTP on this HTTPS page.`,
+        severity: 'Medium',
+        evidence: insecureResources.slice(0, 3).join(', '),
+      })
+    }
+
+    const insecurePasswordForm = page.forms.find((form) => {
+      if (form.passwordFields < 1) return false
+      try {
+        return new URL(form.action || page.url, page.url).protocol !== 'https:'
+      } catch {
+        return false
+      }
+    })
+    if (insecurePasswordForm) {
+      issues.push({
+        category: 'Security',
+        title: 'Password form submits over HTTP',
+        description: 'A form containing a password field targets an unencrypted HTTP URL.',
+        severity: 'High',
+        evidence: insecurePasswordForm.action,
+      })
+    }
   }
-  if (page.forms.some((form) => form.passwordFields > 0 && !form.action.startsWith('https://'))) {
-    issues.push({ category: 'Security', title: 'Insecure credential form', description: 'A password form may submit outside an HTTPS connection.', severity: 'High' })
-  }
-  if (page.iframes > 3) {
-    issues.push({ category: 'Security', title: 'Multiple embedded frames', description: 'The page contains several iframes and should be reviewed.', severity: 'Low' })
-  }
-  if (urgency.test(combined)) {
-    issues.push({ category: 'Dark Pattern', title: 'Possible false urgency', description: 'Countdown, limited-time, or scarcity language may pressure a rushed purchase.', severity: 'Medium' })
-  }
-  if (hiddenCosts.test(combined)) {
-    issues.push({ category: 'Dark Pattern', title: 'Potential hidden costs', description: 'Shipping or fees may not be visible before checkout.', severity: 'Low' })
-  }
-  if (forcedAccount.test(combined)) {
-    issues.push({ category: 'Dark Pattern', title: 'Forced account creation', description: 'The page appears to require an account to continue.', severity: 'Medium' })
-  }
-  if (confirmation.test(combined)) {
-    issues.push({ category: 'Dark Pattern', title: 'Possible confirmshaming', description: 'Negative response text may discourage users from opting out.', severity: 'Low' })
-  }
-  if (!/(contact|support|about)/i.test(page.text) && page.links.length < 5) {
-    issues.push({ category: 'Legitimacy', title: 'Limited contact evidence', description: 'Contact or About Us information was not clearly detected.', severity: 'Medium' })
-  }
-  const policyNames = ['return policy', 'refund policy', 'shipping policy', 'privacy policy', 'terms']
-  const missingPolicies = policyNames.filter((name) => !combined.toLowerCase().includes(name))
-  if (missingPolicies.length >= 3) {
-    issues.push({ category: 'Policy', title: 'Policies may be missing', description: 'Several standard policy types were not detected on the visible page.', severity: 'Medium' })
+
+  if (smartScanEnabled && darkPatternsEnabled) {
+    for (const pattern of urgencyPatterns) {
+      const evidence = findEvidence(visibleText, pattern)
+      if (evidence) {
+        issues.push({
+          category: 'Dark Pattern',
+          title: 'Time or stock pressure wording',
+          description: 'This wording creates urgency. The scan cannot determine whether the stated limit is genuine; verify it before relying on it.',
+          severity: 'Low',
+          evidence,
+        })
+        break
+      }
+    }
   }
 
   const categories = {
-    Domain: 0,
+    Domain: categoryScore(issues, 'Domain'),
     Security: categoryScore(issues, 'Security'),
     Legitimacy: categoryScore(issues, 'Legitimacy'),
     'Dark Pattern': categoryScore(issues, 'Dark Pattern'),
     Policy: categoryScore(issues, 'Policy'),
-    Review: 0,
+    Review: categoryScore(issues, 'Review'),
   }
 
-  const score = Math.round(
-    categories.Domain * 0.25 + categories.Security * 0.20 + categories.Legitimacy * 0.15 +
-    categories['Dark Pattern'] * 0.20 + categories.Policy * 0.10 + categories.Review * 0.10,
-  )
+  const score = Math.max(...Object.values(categories))
   const riskThreshold = settings?.riskThreshold ?? 60
   const level: RiskLevel = score <= 25 ? 'Safe' : score <= riskThreshold ? 'Moderate Risk' : 'High Risk'
 
   return {
+    analysisVersion: ANALYSIS_VERSION,
     id: `${Date.now()}-${domain}`,
     url: page.url,
     domain,
@@ -77,6 +114,6 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
     issues,
     summaries: issues.length
       ? issues.slice(0, 4).map((issue) => `${issue.title}: ${issue.description}`)
-      : ['No common warning signals were detected on this page.'],
+      : ['No verifiable warning signals were detected in the captured page content.'],
   }
 }
