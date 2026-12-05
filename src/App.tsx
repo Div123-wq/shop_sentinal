@@ -1,15 +1,26 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
+import {
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  updateProfile,
+} from '@firebase/auth'
 import { ANALYSIS_VERSION, analyzePage } from './analysis'
+import { firebaseAuth } from './firebase'
 import type { Issue, PageSnapshot, ScanResult, ScanSettings } from './types'
 import './App.css'
 
 function App() {
+  const isPreview = typeof chrome === 'undefined' || !chrome.tabs
   const [result, setResult] = useState<ScanResult | null>(null)
   const [history, setHistory] = useState<ScanResult[]>([])
   const [scanning, setScanning] = useState(false)
   const [tabUrl, setTabUrl] = useState('')
   const [tabTitle, setTabTitle] = useState('')
-  const [view, setView] = useState<'overview' | 'issues' | 'history' | 'watchlist' | 'settings'>('overview')
+  const [view, setView] = useState<'home' | 'learn' | 'login' | 'signup' | 'overview' | 'issues' | 'history' | 'watchlist' | 'settings'>(isPreview ? 'home' : 'overview')
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
   const [historyQuery, setHistoryQuery] = useState('')
   const [historyFilter, setHistoryFilter] = useState<'All' | 'Safe' | 'Moderate Risk' | 'High Risk'>('All')
@@ -18,7 +29,9 @@ function App() {
   const [toast, setToast] = useState('')
   const [watchlist, setWatchlist] = useState<string[]>([])
   const [previewUrl, setPreviewUrl] = useState('https://example-shop.com')
-  const isPreview = typeof chrome === 'undefined' || !chrome.tabs
+  const [authUser, setAuthUser] = useState<{ name: string; email: string } | null>(null)
+  const [authForm, setAuthForm] = useState({ name: '', email: '', password: '', confirmation: '' })
+  const [authError, setAuthError] = useState('')
   const [settings, setSettings] = useState<ScanSettings>({ notifications: true, autoScan: false, smartScan: true, darkPatterns: true, security: true, policies: true, legitimacy: true, reviews: true, riskThreshold: 60, theme: 'light' })
 
   useEffect(() => {
@@ -38,7 +51,7 @@ function App() {
       refreshTab()
       chrome.storage?.local.get(['shopSentinelHistory', 'shopSentinelSettings', 'shopSentinelCache'], (stored) => {
         const validHistory = Array.isArray(stored.shopSentinelHistory)
-          ? stored.shopSentinelHistory.filter((item: ScanResult) => item.analysisVersion === ANALYSIS_VERSION)
+          ? stored.shopSentinelHistory.filter(isScanResult)
           : []
         setHistory(validHistory)
         if (validHistory.length !== (stored.shopSentinelHistory?.length ?? 0)) {
@@ -72,7 +85,7 @@ function App() {
       const savedSettings = JSON.parse(localStorage.getItem('shopSentinelSettings') ?? '{}') as Partial<ScanSettings>
       const savedWatchlist = JSON.parse(localStorage.getItem('shopSentinelWatchlist') ?? '[]') as string[]
       const validHistory = Array.isArray(savedHistory)
-        ? savedHistory.filter((item) => item.analysisVersion === ANALYSIS_VERSION)
+        ? savedHistory.filter(isScanResult)
         : []
       setHistory(validHistory)
       localStorage.setItem('shopSentinelHistory', JSON.stringify(validHistory))
@@ -86,12 +99,19 @@ function App() {
     setTabTitle('Shop Sentinel Preview')
   }, [])
 
+  useEffect(() => {
+    if (!firebaseAuth) return
+    return onAuthStateChanged(firebaseAuth, (user) => {
+      setAuthUser(user ? { name: user.displayName || user.email?.split('@')[0] || 'Shopper', email: user.email ?? '' } : null)
+    })
+  }, [])
+
   async function scanPage() {
     setScanning(true)
     try {
       if (typeof chrome === 'undefined' || !chrome.tabs) {
-        let liveUrl = previewUrl.trim()
-        if (!/^https?:\/\//i.test(liveUrl)) liveUrl = `https://${liveUrl}`
+        const liveUrl = normalizeStoreUrl(previewUrl)
+        setPreviewUrl(liveUrl)
         const livePage = await fetchPageSnapshot(liveUrl)
         const scan = analyzePage(livePage, settings)
         setResult(scan)
@@ -144,6 +164,64 @@ function App() {
   function toggleTheme() {
     const nextTheme = theme === 'light' ? 'dark' : 'light'
     updateSetting('theme', nextTheme)
+  }
+
+  async function submitAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (view === 'signup' && authForm.password !== authForm.confirmation) {
+      setAuthError('Your passwords do not match.')
+      return
+    }
+    if (!firebaseAuth) {
+      setAuthError('Authentication is not configured. Add your Firebase web app settings to .env.local.')
+      return
+    }
+
+    const email = authForm.email.trim()
+    try {
+      if (view === 'signup') {
+        const name = authForm.name.trim()
+        const { user } = await createUserWithEmailAndPassword(firebaseAuth, email, authForm.password)
+        if (name) await updateProfile(user, { displayName: name })
+        setAuthUser({ name: name || email.split('@')[0], email })
+      } else {
+        const { user } = await signInWithEmailAndPassword(firebaseAuth, email, authForm.password)
+        setAuthUser({ name: user.displayName || email.split('@')[0], email })
+      }
+      setAuthForm({ name: '', email: '', password: '', confirmation: '' })
+      setAuthError('')
+      setView('overview')
+      showToast('Signed in successfully')
+    } catch (error) {
+      setAuthError(firebaseAuthErrorMessage(error))
+    }
+  }
+
+  async function signInWithGoogle() {
+    if (!firebaseAuth) {
+      setAuthError('Google sign-in is not configured. Add your Firebase web app settings to .env.local.')
+      return
+    }
+    try {
+      const { user } = await signInWithPopup(firebaseAuth, new GoogleAuthProvider())
+      setAuthUser({ name: user.displayName || user.email?.split('@')[0] || 'Shopper', email: user.email ?? '' })
+      setAuthError('')
+      setView('overview')
+      showToast('Signed in with Google')
+    } catch (error) {
+      setAuthError(firebaseAuthErrorMessage(error))
+    }
+  }
+
+  async function signOut() {
+    if (!firebaseAuth) return
+    try {
+      await firebaseSignOut(firebaseAuth)
+      setAuthUser(null)
+      setView(isPreview ? 'home' : 'overview')
+    } catch (error) {
+      showToast(firebaseAuthErrorMessage(error))
+    }
   }
 
   function clearHistory() {
@@ -207,10 +285,12 @@ function App() {
     if (!result) return
     const text = [
       `Shop Sentinel report: ${result.domain}`,
-      `Risk: ${result.level} (${result.score}/100)`,
+      `Observed risk: ${result.level} (${result.score}/100)`,
       `Scanned: ${new Date(result.timestamp).toLocaleString()}`,
       '',
-      ...(result.summaries.length ? result.summaries : ['No common warning signals detected.']),
+      ...(result.issues.length
+        ? result.issues.map((issue) => `${issue.severity} — ${issue.category}: ${issue.title}\n${issue.description}${issue.evidence ? `\nEvidence: ${issue.evidence}` : ''}`)
+        : ['No verifiable warning signals were detected in the captured page content.']),
     ].join('\n')
     try {
       await navigator.clipboard.writeText(text)
@@ -229,8 +309,7 @@ function App() {
     try {
       const url = isPreview ? previewUrl : tabUrl
       if (!url) return ''
-      const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`
-      return new URL(normalized).hostname.replace(/^www\./, '')
+      return new URL(normalizeStoreUrl(url)).hostname.replace(/^www\./, '')
     } catch {
       return ''
     }
@@ -265,7 +344,7 @@ function App() {
     const url = isPreview ? previewUrl : tabUrl
     if (!url) return
     if (isPreview) {
-      const normalized = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`
+      const normalized = normalizeStoreUrl(url)
       window.open(normalized, '_blank', 'noopener,noreferrer')
     } else {
       chrome.tabs.create({ url })
@@ -275,22 +354,103 @@ function App() {
   const levelClass = result ? result.level.toLowerCase().replace(/\s/g, '-') : ''
   const noIssueCount = history.filter((item) => item.issues.length === 0).length
   const previousResult = result
-    ? history.filter((item) => item.url === result.url && item.id !== result.id).sort((a, b) => b.timestamp - a.timestamp)[0]
+    ? history.filter((item) => item.analysisVersion === ANALYSIS_VERSION && item.url === result.url && item.id !== result.id).sort((a, b) => b.timestamp - a.timestamp)[0]
     : undefined
   const scoreDelta = result && previousResult ? result.score - previousResult.score : null
 
   return (
     <main className={`app ${theme} ${isPreview ? 'preview' : 'popup'}`}>
       <header>
-        <div className="brand"><span className="brand-mark"><img src="/favicon.svg" alt="" /></span><span>Shop Sentinel</span></div>
-        <div className="header-actions"><span className="protected-dot">Protected</span><button className="icon-button" onClick={toggleTheme} aria-label="Toggle theme">◐</button></div>
+        <button className="brand brand-link" onClick={() => setView(isPreview ? 'home' : 'overview')}><span className="brand-mark"><img src="/favicon.svg" alt="" /></span><span>Shop Sentinel</span></button>
+        {isPreview && <div className="marketing-nav"><button onClick={() => setView('home')}>Home</button><button onClick={() => setView('learn')}>Safety guide</button></div>}
+        <div className="header-actions">
+          <span className="protected-dot">{authUser ? `Hi, ${authUser.name}` : isPreview ? 'Privacy first' : 'Protected'}</span>
+          {isPreview && (authUser
+            ? <><button className="header-link" onClick={() => setView('overview')}>Dashboard</button><button className="header-link" onClick={signOut}>Sign out</button></>
+            : <><button className="header-link" onClick={() => { setAuthError(''); setView('login') }}>Sign in</button><button className="header-signup" onClick={() => { setAuthError(''); setView('signup') }}>Get started</button></>)}
+          <button className="icon-button" onClick={toggleTheme} aria-label="Toggle theme">◐</button>
+        </div>
       </header>
 
-      <nav>
+      {(!isPreview || ['overview', 'issues', 'history', 'watchlist', 'settings'].includes(view)) && <nav>
         {(['overview', 'issues', 'history', 'watchlist', 'settings'] as const).map((item) => (
           <button key={item} className={view === item ? 'active' : ''} onClick={() => setView(item)}><span>{item === 'overview' ? '⌂' : item === 'issues' ? '!' : item === 'history' ? '◷' : item === 'watchlist' ? '☆' : '⚙'}</span>{item}</button>
         ))}
-      </nav>
+      </nav>}
+
+      {view === 'home' && (
+        <section className="marketing-home">
+          <div className="marketing-hero">
+            <div className="marketing-copy">
+              <span className="marketing-kicker"><span /> A little more confidence at checkout</span>
+              <h1>Shop online.<br /><span>Stay one step safer.</span></h1>
+              <p>Get a clearer view of a store’s visible safety signals before you share your details or place an order.</p>
+              <div className="marketing-actions">
+                <button className="marketing-primary" onClick={() => setView('overview')}>Try a store scan <span>→</span></button>
+                <button className="marketing-secondary" onClick={() => setView('learn')}>Explore the safety guide</button>
+              </div>
+              <div className="marketing-proof"><span className="proof-check">✓</span> No account needed to try a scan <i /> Your scan history stays on this device</div>
+            </div>
+            <div className="marketing-art">
+              <img src="/shop-safety-hero.svg" alt="Illustration of an online shopping bag protected by a shield" />
+              <div className="art-note art-note-top"><span>✓</span><div><strong>Safer choices</strong><small>One check at a time</small></div></div>
+              <div className="art-note art-note-bottom"><span className="art-sparkle">✦</span><div><strong>Look before you leap</strong><small>Know what to review</small></div></div>
+            </div>
+          </div>
+          <div className="marketing-highlights">
+            <div><strong>01</strong><span>Check visible store signals</span></div>
+            <div><strong>02</strong><span>Understand what stands out</span></div>
+            <div><strong>03</strong><span>Choose your next step</span></div>
+          </div>
+          <div className="marketing-section">
+            <div className="marketing-section-heading"><span className="marketing-kicker">A calmer way to shop</span><h2>Helpful checks, without the guesswork.</h2><p>Shop Sentinel brings common warning signs together so you can make a more informed choice.</p></div>
+            <div className="feature-cards">
+              <article className="feature-card"><div className="feature-art"><img src="/store-scan.svg" alt="" /></div><span className="feature-number">01 / STORE CHECK</span><h3>Look beyond the product page</h3><p>Review visible contact, policy, and site-security signals in one place.</p></article>
+              <article className="feature-card"><div className="feature-art lavender"><img src="/payment-shield.svg" alt="" /></div><span className="feature-number">02 / CHECKOUT CARE</span><h3>Notice pressure tactics</h3><p>Spot urgency language and checkout details worth a closer look.</p></article>
+              <article className="feature-card"><div className="feature-art peach"><img src="/risk-signals.svg" alt="" /></div><span className="feature-number">03 / YOUR CALL</span><h3>Keep your options open</h3><p>See the evidence behind each signal and decide what feels right for you.</p></article>
+            </div>
+          </div>
+          <div className="marketing-bottom-cta"><div><span className="marketing-kicker">Ready when you are</span><h2>Take a closer look at your next store.</h2><p>Start with a quick scan, then explore the details at your own pace.</p></div><button className="marketing-primary" onClick={() => setView('overview')}>Open the scanner <span>→</span></button></div>
+          <footer className="marketing-footer"><span>© Shop Sentinel</span><button onClick={() => setView('learn')}>Shopping safety guide</button><span>Informational signals only — not a guarantee of store safety.</span></footer>
+        </section>
+      )}
+
+      {view === 'learn' && (
+        <section className="guide-page">
+          <div className="guide-intro"><span className="marketing-kicker">The Shop Sentinel guide</span><h1>Shop with a little more clarity.</h1><p>A few thoughtful checks can help you understand what a store is showing you—and what it isn’t.</p><button className="marketing-primary" onClick={() => setView('overview')}>Try a store scan <span>→</span></button></div>
+          <div className="guide-grid">
+            <article className="guide-card"><img src="/store-scan.svg" alt="" /><span>01</span><h2>Check the basics</h2><p>Look for clear contact details, consistent policies, and a secure connection. A single missing detail is a reason to pause—not proof of a scam.</p></article>
+            <article className="guide-card"><img src="/risk-signals.svg" alt="" /><span>02</span><h2>Read the page carefully</h2><p>Be wary of intense countdowns, unusually high-pressure language, or costs that only appear late in checkout. Take time to verify the final total.</p></article>
+            <article className="guide-card"><img src="/payment-shield.svg" alt="" /><span>03</span><h2>Protect your information</h2><p>Use payment methods with buyer protections when available, avoid sharing unnecessary details, and contact your bank if a payment seems unfamiliar.</p></article>
+          </div>
+          <div className="guide-disclaimer"><span>ⓘ</span><p><strong>What a scan can—and can’t—tell you</strong><br />Shop Sentinel reports signals visible in a page snapshot. A low-risk result cannot prove a store is legitimate, and a warning signal alone does not establish fraud. Use your judgment and verify important claims independently.</p></div>
+          <button className="guide-back" onClick={() => setView('home')}>← Back to Shop Sentinel</button>
+        </section>
+      )}
+
+      {(view === 'login' || view === 'signup') && (
+        <section className="auth-page">
+          <div className="auth-card">
+            <div className="auth-illustration"><img src="/shop-safety-hero.svg" alt="" /><span>Shop mindfully. Feel more informed.</span></div>
+            <div className="auth-content">
+              <span className="marketing-kicker">{view === 'signup' ? 'Create account' : 'Welcome back'}</span>
+              <h1>{view === 'signup' ? 'Create your account' : 'Sign in to your account'}</h1>
+              <p className="auth-subtitle">{view === 'signup' ? 'Create an account with your email or Google.' : 'Sign in with your email or Google account.'}</p>
+              <form className="auth-form" onSubmit={submitAuth}>
+                {view === 'signup' && <label>Your name<input autoComplete="name" value={authForm.name} onChange={(event) => setAuthForm({ ...authForm, name: event.target.value })} placeholder="Alex Shopper" required /></label>}
+                <label>Email address<input type="email" autoComplete="email" value={authForm.email} onChange={(event) => setAuthForm({ ...authForm, email: event.target.value })} placeholder="you@example.com" required /></label>
+                <label>Password<input type="password" autoComplete={view === 'signup' ? 'new-password' : 'current-password'} value={authForm.password} onChange={(event) => setAuthForm({ ...authForm, password: event.target.value })} placeholder="At least 8 characters" minLength={8} required /></label>
+                {view === 'signup' && <label>Confirm password<input type="password" autoComplete="new-password" value={authForm.confirmation} onChange={(event) => setAuthForm({ ...authForm, confirmation: event.target.value })} placeholder="Enter your password again" minLength={8} required /></label>}
+                {authError && <p className="auth-error" role="alert">{authError}</p>}
+                <button className="marketing-primary auth-submit" type="submit">{view === 'signup' ? 'Create account' : 'Sign in'} <span>→</span></button>
+              </form>
+              <div className="auth-divider"><span>or</span></div>
+              <button className="google-signin" type="button" onClick={signInWithGoogle}><span className="google-mark" aria-hidden="true">G</span>Continue with Google</button>
+              <p className="auth-switch">{view === 'signup' ? 'Already have an account?' : 'New to Shop Sentinel?'} <button onClick={() => { setAuthError(''); setView(view === 'signup' ? 'login' : 'signup') }}>{view === 'signup' ? 'Sign in' : 'Create an account'}</button></p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {view === 'overview' && (
         <section>
@@ -304,7 +464,7 @@ function App() {
             <>
               <div className={`score-card ${levelClass}`}>
                 <div className="score-ring"><strong>{result.score}</strong><span>/100</span></div>
-                <div className="score-copy"><p>Strongest observed signal</p><h2>{result.level === 'Safe' ? 'No issues detected' : result.level}</h2><small>{result.issues.length ? `${result.issues.length} evidence-backed signal${result.issues.length === 1 ? '' : 's'} found` : 'No verifiable warning signals found in the captured page'}</small>{scoreDelta !== null && <span className={`score-change ${scoreDelta > 0 ? 'worse' : scoreDelta < 0 ? 'better' : 'same'}`}>{scoreDelta > 0 ? '↑' : scoreDelta < 0 ? '↓' : '•'} {Math.abs(scoreDelta)} pts since prior scan</span>}</div>
+                <div className="score-copy"><p>Observed page risk score</p><h2>{result.issues.length === 0 ? 'No issues detected' : result.level === 'Safe' ? 'Low observed risk' : result.level}</h2><small>{result.issues.length ? `${result.issues.length} observed signal${result.issues.length === 1 ? '' : 's'} found` : 'No verifiable warning signals found in the captured page'}</small>{scoreDelta !== null && <span className={`score-change ${scoreDelta > 0 ? 'worse' : scoreDelta < 0 ? 'better' : 'same'}`}>{scoreDelta > 0 ? '↑' : scoreDelta < 0 ? '↓' : '•'} {Math.abs(scoreDelta)} pts since prior scan</span>}</div>
                 <button onClick={() => setView('issues')} aria-label="View issues">›</button>
               </div>
               <div className="category-grid">
@@ -313,10 +473,10 @@ function App() {
                 ))}
               </div>
               <div className="summary-card"><div className="summary-heading"><h3>Recent findings</h3><button onClick={() => setView('issues')}>View all</button></div>{result.summaries.slice(0, 3).map((summary) => <p key={summary}><span>•</span>{summary}</p>)}</div>
-              <div className="scan-limits"><strong>What this means</strong><p>Only signals directly visible in the captured page are reported. This scan cannot prove a store is trustworthy or verify claims such as stock limits.</p></div>
+              <div className="scan-limits"><strong>What this means</strong><p>The score adds 70 points for each high, 35 for each medium, and 10 for each low signal, up to 100. It only reflects this page snapshot; it cannot prove a store is trustworthy or verify claims such as stock limits.</p>{result.limitations?.map((limitation) => <p key={limitation}>{limitation}</p>)}</div>
               <div className="checkout-guide">
                 <img src="/checkout-check.svg" alt="" />
-                <div><strong>{result.level === 'Safe' ? 'Checkout readiness check' : 'Review before checkout'}</strong><p>{result.level === 'Safe' ? 'Verify the final total, delivery details, and secure payment form.' : 'Pause and review the detected issues before entering payment details.'}</p></div>
+                <div><strong>{result.issues.length === 0 ? 'Checkout readiness check' : 'Review before checkout'}</strong><p>{result.issues.length === 0 ? 'Verify the final total, delivery details, and secure payment form.' : 'Pause and review the detected issues before entering payment details.'}</p></div>
               </div>
             </>
           ) : (
@@ -330,7 +490,7 @@ function App() {
 
       {view === 'issues' && (
         <section><div className="section-heading"><div><p className="eyebrow">Latest scan</p><h2>Detected issues</h2></div><div className="heading-actions">{result && <><button className="secondary-button" onClick={copyFindings}>Copy</button><button className="secondary-button" onClick={printReport}>Print</button><button className="secondary-button" onClick={exportReport}>Export</button></>}<span className="issue-count">{result?.issues.length ?? 0}</span></div></div>
-          <p className="scan-disclaimer">Only signals directly found in this page snapshot are listed. Each finding includes the text or URL that triggered it.</p>
+          <p className="scan-disclaimer">Only signals found in this page snapshot are listed. Each finding includes captured evidence or explains what page content was checked. The score is informational, not a guarantee of safety.</p>
           {result && result.issues.length > 0 && <div className="issue-tools"><select value={issueSeverity} onChange={(event) => setIssueSeverity(event.target.value as typeof issueSeverity)} aria-label="Filter issues by severity"><option>All</option><option>Low</option><option>Medium</option><option>High</option></select><select value={issueCategory} onChange={(event) => setIssueCategory(event.target.value as typeof issueCategory)} aria-label="Filter issues by category"><option>All</option>{(['Domain', 'Security', 'Legitimacy', 'Dark Pattern', 'Policy', 'Review'] as Issue['category'][]).map((category) => <option key={category}>{category}</option>)}</select></div>}
           {!result || result.issues.length === 0 ? <div className="empty compact"><span className="empty-icon">✓</span><h3>No issues found</h3><p>This page has no detected warning signals yet.</p></div> : result.issues.filter((issue) => (issueSeverity === 'All' || issue.severity === issueSeverity) && (issueCategory === 'All' || issue.category === issueCategory)).map((issue, index) => (
             <article className="issue" key={`${issue.title}-${index}`}><span className={`severity ${issue.severity.toLowerCase()}`}>{issue.severity}</span><div><h3>{issue.title}</h3><p>{issue.description}</p>{issue.evidence && <blockquote className="issue-evidence">“{issue.evidence}”</blockquote>}<small>{issue.category}</small></div></article>
@@ -381,80 +541,119 @@ function App() {
 }
 
 function safeHostname(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, '') } catch { return 'Browser preview' }
+  try { return new URL(normalizeStoreUrl(url)).hostname.replace(/^www\./, '') } catch { return 'Browser preview' }
 }
+
+function normalizeStoreUrl(input: string): string {
+  const cleaned = input.trim().replace(/\s+(?:website|site)$/i, '')
+  if (!cleaned) throw new Error('Enter a website URL before scanning.')
+
+  const url = new URL(/^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`)
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only HTTP and HTTPS websites can be scanned.')
+  if (url.username || url.password) throw new Error('Remove the username or password from the URL before scanning.')
+  if (url.port) throw new Error('Only standard HTTP and HTTPS website ports can be scanned.')
+  const hostname = url.hostname.toLowerCase().replace(/^www\./, '')
+  if (['flipcart', 'flipcart.com', 'flipkart', 'flipkart.com'].includes(hostname)) {
+    url.hostname = 'www.flipkart.com'
+  }
+  url.hash = ''
+  return url.href
+}
+
+function isScanResult(value: unknown): value is ScanResult {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Partial<ScanResult>
+  return typeof candidate.analysisVersion === 'number'
+    && typeof candidate.id === 'string'
+    && typeof candidate.url === 'string'
+    && typeof candidate.domain === 'string'
+    && typeof candidate.score === 'number'
+    && typeof candidate.timestamp === 'number'
+    && Array.isArray(candidate.issues)
+    && Array.isArray(candidate.summaries)
+    && !!candidate.categories
+    && typeof candidate.categories === 'object'
+}
+
+function firebaseAuthErrorMessage(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : ''
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'An account already uses this email. Try signing in instead.'
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'That email and password combination was not recognized.'
+    case 'auth/weak-password':
+      return 'Choose a stronger password with at least 8 characters.'
+    case 'auth/invalid-email':
+      return 'Enter a valid email address.'
+    case 'auth/operation-not-allowed':
+      return 'Enable this sign-in method in your Firebase Authentication settings.'
+    case 'auth/unauthorized-domain':
+      return 'Add this site to the authorized domains in Firebase Authentication.'
+    case 'auth/popup-blocked':
+      return 'Allow pop-ups for this site, then try Google sign-in again.'
+    case 'auth/popup-closed-by-user':
+      return 'The Google sign-in window was closed before finishing.'
+    default:
+      return error instanceof Error ? error.message : 'Authentication failed. Please try again.'
+  }
+}
+
 export default App
 
 async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
   const normalized = new URL(url)
-
-  let html = ''
-  let finalUrl = normalized.href
-  const failures: string[] = []
-
+  let response: Response
   try {
-    const proxyResponse = await fetch(`/api/scan?url=${encodeURIComponent(normalized.href)}`, { signal: AbortSignal.timeout(30000) })
-    const payload = await proxyResponse.json() as { ok?: boolean; html?: string; finalUrl?: string; error?: string }
-    if (payload.ok && payload.html) {
-      html = payload.html
-      if (payload.finalUrl) finalUrl = payload.finalUrl
-    } else if (payload.error) {
-      failures.push(payload.error)
-    }
+    response = await fetch(`/api/scan?url=${encodeURIComponent(normalized.href)}`, { signal: AbortSignal.timeout(30000) })
   } catch (error) {
-    failures.push(error instanceof Error && error.name === 'TimeoutError'
-      ? 'The website scan proxy timed out.'
-      : 'The website scan proxy is unavailable.')
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new Error('The website scan timed out. Try again or open the site in Chrome and scan the active page.')
+    }
+    throw new Error('The local website scan service is unavailable. Restart the development server and try again.')
   }
 
-  if (!html) {
-    try {
-      const response = await fetch(normalized.href, { redirect: 'follow', signal: AbortSignal.timeout(15000) })
-      if (response.ok) {
-        html = await response.text()
-        finalUrl = response.url || finalUrl
-      } else {
-        failures.push(`The website returned HTTP ${response.status}.`)
-      }
-    } catch (error) {
-      if (error instanceof Error && error.name === 'TimeoutError') failures.push('The direct website request timed out.')
-    }
+  let payload: { ok?: boolean; html?: string; finalUrl?: string; error?: string; status?: number; truncated?: boolean }
+  try {
+    payload = await response.json() as typeof payload
+  } catch {
+    throw new Error('The local website scan service returned an invalid response.')
   }
 
-  if (!html) {
-    try {
-      const readerUrl = `https://r.jina.ai/http://${normalized.host}${normalized.pathname}${normalized.search}`
-      const response = await fetch(readerUrl, { signal: AbortSignal.timeout(20000) })
-      if (response.ok) {
-        html = await response.text()
-      } else {
-        failures.push(`The reader fallback returned HTTP ${response.status}.`)
-      }
-    } catch (error) {
-      if (error instanceof Error && error.name === 'TimeoutError') failures.push('The reader fallback timed out.')
+  if (!payload.ok || !payload.html) {
+    if ([401, 403, 429].includes(payload.status ?? 0)) {
+      throw new Error(`${normalized.hostname} denied or rate-limited the automated request. Open the website in Chrome and use the extension to scan the active page.`)
     }
+    throw new Error(payload.error ?? `Could not retrieve ${normalized.hostname}. Check the URL and try again.`)
   }
 
-  if (!html) {
-    const details = failures.join(' ')
-    if (normalized.hostname.replace(/^www\./i, '').toLowerCase() === 'flipcart.com') {
-      throw new Error('Could not connect to flipcart.com. Did you mean https://www.flipkart.com?')
-    }
-    if (/ENOTFOUND|EAI_AGAIN|ENODATA|no such host|name resolution/i.test(details)) {
-      throw new Error(`Could not resolve ${normalized.hostname}. Check the URL spelling and your internet connection.`)
-    }
-    if (/UND_ERR_CONNECT_TIMEOUT|connect timeout/i.test(details)) {
-      throw new Error(`Connection to ${normalized.hostname} timed out. Check the URL spelling and try again, or open the site in Chrome and scan the active page.`)
-    }
-    if (/HTTP 40[13]/i.test(details)) {
-      throw new Error(`${normalized.hostname} denied automated access. Open the website in Chrome and use the extension scan instead.`)
-    }
-    throw new Error(`Could not retrieve ${normalized.hostname}.${details ? ` ${details}` : ' Check the URL and try again.'}`)
-  }
-
+  const html = payload.html
+  const finalUrl = payload.finalUrl || normalized.href
   const parsedUrl = new URL(finalUrl)
   if (html.trim().startsWith('<')) {
     const document = new DOMParser().parseFromString(html, 'text/html')
+    let baseUrl = parsedUrl
+    const declaredBase = document.querySelector('base[href]')?.getAttribute('href')
+    if (declaredBase) {
+      try {
+        baseUrl = new URL(declaredBase, parsedUrl)
+      } catch {
+        baseUrl = parsedUrl
+      }
+    }
+    const resolveUrl = (value: string | null): string => {
+      if (!value) return ''
+      try {
+        return new URL(value, baseUrl).href
+      } catch {
+        return ''
+      }
+    }
+    const anchors = Array.from(document.querySelectorAll('a'))
     const text = document.body?.innerText ?? document.body?.textContent ?? ''
     return {
       url: parsedUrl.href,
@@ -462,17 +661,23 @@ async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
       text: text.slice(0, 12000),
       headings: Array.from(document.querySelectorAll('h1,h2,h3')).map((element) => element.textContent?.trim() ?? '').filter(Boolean).slice(0, 40),
       buttons: Array.from(document.querySelectorAll('button,a')).map((element) => element.textContent?.trim() ?? '').filter(Boolean).slice(0, 80),
-      links: Array.from(document.querySelectorAll('a')).map((anchor) => anchor.href).filter(Boolean).slice(0, 100),
-      forms: Array.from(document.forms).map((form) => ({ action: form.action || parsedUrl.href, passwordFields: form.querySelectorAll('input[type="password"]').length })),
-      scripts: Array.from(document.scripts).map((script) => script.src).filter(Boolean).slice(0, 100),
+      links: anchors.map((anchor) => resolveUrl(anchor.getAttribute('href'))).filter(Boolean).slice(0, 100),
+      linkTexts: anchors.map((anchor) => anchor.textContent?.trim() ?? '').filter(Boolean).slice(0, 100),
+      forms: Array.from(document.forms).map((form) => ({
+        action: form.getAttribute('action') ? resolveUrl(form.getAttribute('action')) : parsedUrl.href,
+        passwordFields: form.querySelectorAll('input[type="password"]').length,
+      })),
+      scripts: Array.from(document.scripts).map((script) => resolveUrl(script.getAttribute('src'))).filter(Boolean).slice(0, 100),
       iframes: document.querySelectorAll('iframe').length,
       insecureResources: parsedUrl.protocol === 'https:'
         ? Array.from(document.querySelectorAll<HTMLScriptElement | HTMLImageElement | HTMLIFrameElement | HTMLLinkElement | HTMLSourceElement | HTMLMediaElement>(
           'script[src],img[src],iframe[src],link[href],source[src],video[src],audio[src]',
-        )).map((element) => element instanceof HTMLLinkElement ? element.href : element.src)
+        )).map((element) => resolveUrl(element instanceof HTMLLinkElement ? element.getAttribute('href') : element.getAttribute('src')))
           .filter((resourceUrl) => resourceUrl.startsWith('http://'))
           .slice(0, 20)
         : [],
+      structured: true,
+      contentTruncated: payload.truncated,
     }
   }
 
@@ -484,5 +689,7 @@ async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
     buttons: [],
     links: Array.from(html.matchAll(/https?:\/\/[^\s)]+/g), (match) => match[0]).slice(0, 100),
     forms: [], scripts: [], iframes: 0, insecureResources: [],
+    structured: false,
+    contentTruncated: payload.truncated,
   }
 }

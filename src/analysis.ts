@@ -1,6 +1,6 @@
 import type { Issue, PageSnapshot, RiskLevel, ScanResult, ScanSettings } from './types'
 
-export const ANALYSIS_VERSION = 2
+export const ANALYSIS_VERSION = 3
 
 const urgencyPatterns = [
   /\bonly\s+\d+\s+(?:left|remaining)\b/i,
@@ -9,9 +9,14 @@ const urgencyPatterns = [
   /\bcountdown\s+ends?\s+(?:in\s+)?\d+/i,
 ]
 
+function severityPoints(severity: Issue['severity']): number {
+  return severity === 'High' ? 70 : severity === 'Medium' ? 35 : 10
+}
+
 function categoryScore(issues: Issue[], category: Issue['category']): number {
-  const matches = issues.filter((issue) => issue.category === category)
-  return matches.reduce((highest, issue) => Math.max(highest, issue.severity === 'High' ? 75 : issue.severity === 'Medium' ? 45 : 20), 0)
+  return Math.min(100, issues
+    .filter((issue) => issue.category === category)
+    .reduce((total, issue) => total + severityPoints(issue.severity), 0))
 }
 
 function findEvidence(text: string, pattern: RegExp): string | undefined {
@@ -26,7 +31,10 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
   const issues: Issue[] = []
   const url = new URL(page.url)
   const domain = url.hostname.replace(/^www\./, '')
-  const visibleText = `${page.text} ${page.headings.join(' ')} ${page.buttons.join(' ')}`
+  const linkText = (page.linkTexts ?? []).join(' ')
+  const linkUrls = page.links.join(' ')
+  const visibleText = `${page.title} ${page.text} ${page.headings.join(' ')} ${page.buttons.join(' ')} ${linkText}`
+  const capturedText = `${visibleText} ${linkUrls}`
   const securityEnabled = settings?.security !== false
   const darkPatternsEnabled = settings?.darkPatterns !== false
   const smartScanEnabled = settings?.smartScan !== false
@@ -37,11 +45,11 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
       title: 'Page is not using HTTPS',
       description: 'The current page URL uses an unencrypted HTTP connection.',
       severity: 'High',
-      evidence: url.href,
+      evidence: `${url.protocol} connection`,
     })
   }
 
-  if (securityEnabled && url.protocol === 'https:') {
+  if (securityEnabled) {
     const insecureResources = page.insecureResources ?? []
     if (insecureResources.length > 0) {
       issues.push({
@@ -67,9 +75,28 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
         title: 'Password form submits over HTTP',
         description: 'A form containing a password field targets an unencrypted HTTP URL.',
         severity: 'High',
-        evidence: insecurePasswordForm.action,
+        evidence: insecurePasswordForm.action || page.url,
       })
     }
+  }
+
+  const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (hostname.split('.').some((label) => label.startsWith('xn--'))) {
+    issues.push({
+      category: 'Domain',
+      title: 'Domain uses an internationalized encoding',
+      description: 'Punycode domains can be legitimate, but visually similar characters may be hard to distinguish. Verify the spelling through a trusted source.',
+      severity: 'Low',
+      evidence: hostname,
+    })
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
+    issues.push({
+      category: 'Domain',
+      title: 'Website uses an IP address instead of a domain',
+      description: 'An IP address in place of a recognizable domain makes the operator harder to verify.',
+      severity: 'Medium',
+      evidence: hostname,
+    })
   }
 
   if (smartScanEnabled && darkPatternsEnabled) {
@@ -88,6 +115,47 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
     }
   }
 
+  if (page.structured !== false && capturedText.trim()) {
+    if (settings?.legitimacy !== false) {
+      const hasContactDetails = /\b(?:contact(?:\s+us)?|support|customer service|help center|about us|phone|call us)\b|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(capturedText)
+      if (!hasContactDetails) {
+        issues.push({
+          category: 'Legitimacy',
+          title: 'No contact details found in this page snapshot',
+          description: 'No contact, support, phone, or email details were detected in the content captured from this page. This does not mean they are absent elsewhere on the site.',
+          severity: 'Low',
+          evidence: 'Checked captured page text and link labels; no contact details matched.',
+        })
+      }
+    }
+
+    if (settings?.policies !== false) {
+      const hasPolicyInfo = /\b(?:privacy|terms|refunds?|returns?|shipping|delivery|cancellations?|legal)\b/i.test(capturedText)
+      if (!hasPolicyInfo) {
+        issues.push({
+          category: 'Policy',
+          title: 'No policy information found in this page snapshot',
+          description: 'No privacy, terms, returns, refund, shipping, or delivery information was detected in the captured page or links.',
+          severity: 'Low',
+          evidence: `Checked ${page.links.length} captured links and visible page text.`,
+        })
+      }
+    }
+
+    if (settings?.reviews !== false) {
+      const hasReviewInfo = /\b(?:customer\s+)?reviews?\b|\bratings?\b|\b[1-5]\s*(?:\/\s*5|stars?)\b|★/i.test(capturedText)
+      if (!hasReviewInfo) {
+        issues.push({
+          category: 'Review',
+          title: 'No reviews or ratings found in this page snapshot',
+          description: 'No review or rating details were detected in the captured content. This is not evidence that the site has no reviews.',
+          severity: 'Low',
+          evidence: 'Checked captured page text and link labels for review or rating details.',
+        })
+      }
+    }
+  }
+
   const categories = {
     Domain: categoryScore(issues, 'Domain'),
     Security: categoryScore(issues, 'Security'),
@@ -97,8 +165,8 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
     Review: categoryScore(issues, 'Review'),
   }
 
-  const score = Math.max(...Object.values(categories))
-  const riskThreshold = settings?.riskThreshold ?? 60
+  const score = Math.min(100, issues.reduce((total, issue) => total + severityPoints(issue.severity), 0))
+  const riskThreshold = Math.min(80, Math.max(40, settings?.riskThreshold ?? 60))
   const level: RiskLevel = score <= 25 ? 'Safe' : score <= riskThreshold ? 'Moderate Risk' : 'High Risk'
 
   return {
@@ -115,5 +183,6 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
     summaries: issues.length
       ? issues.slice(0, 4).map((issue) => `${issue.title}: ${issue.description}`)
       : ['No verifiable warning signals were detected in the captured page content.'],
+    limitations: page.contentTruncated ? ['The page exceeded the scan size limit; content near the end may not have been analyzed.'] : [],
   }
 }

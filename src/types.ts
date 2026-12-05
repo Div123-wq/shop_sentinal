@@ -16,10 +16,13 @@ export interface PageSnapshot {
   headings: string[]
   buttons: string[]
   links: string[]
+  linkTexts?: string[]
   forms: Array<{ action: string; passwordFields: number }>
   scripts: string[]
   iframes: number
   insecureResources?: string[]
+  structured?: boolean
+  contentTruncated?: boolean
 }
 
 export interface ScanResult {
@@ -34,6 +37,7 @@ export interface ScanResult {
   categories: Record<Issue['category'], number>
   issues: Issue[]
   summaries: string[]
+  limitations?: string[]
 }
 
 export interface ScanSettings {

@@ -19,10 +19,12 @@ function collectPage(): unknown {
     headings: Array.from(document.querySelectorAll('h1,h2,h3')).map((el) => el.textContent?.trim() ?? '').filter(Boolean).slice(0, 40),
     buttons: Array.from(document.querySelectorAll('button,a')).map((el) => el.textContent?.trim() ?? '').filter(Boolean).slice(0, 80),
     links: Array.from(document.querySelectorAll('a')).map((a) => a.href).filter(Boolean).slice(0, 100),
+    linkTexts: Array.from(document.querySelectorAll('a')).map((a) => a.textContent?.trim() ?? '').filter(Boolean).slice(0, 100),
     forms,
     scripts: Array.from(document.scripts).map((script) => script.src).filter(Boolean).slice(0, 100),
     iframes: document.querySelectorAll('iframe').length,
     insecureResources,
+    structured: true,
   }
 }
 

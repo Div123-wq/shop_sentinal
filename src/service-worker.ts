@@ -1,4 +1,5 @@
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details.reason !== 'install') return
   chrome.storage.local.set({ shopSentinelHistory: [], shopSentinelCache: {}, shopSentinelSettings: { notifications: true, smartScan: true, autoScan: false, darkPatterns: true, security: true, policies: true, legitimacy: true, reviews: true, riskThreshold: 60, theme: 'light' } })
 })
 
