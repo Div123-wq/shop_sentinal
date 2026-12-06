@@ -8,9 +8,6 @@ const settings = {
   smartScan: true,
   darkPatterns: true,
   security: true,
-  policies: true,
-  legitimacy: true,
-  reviews: true,
   riskThreshold: 60,
   theme: 'light',
 }
@@ -33,20 +30,17 @@ function page(overrides = {}) {
   }
 }
 
-test('adds weak missing-information findings without calling the page safe', () => {
+test('does not turn information missing from one page snapshot into findings', () => {
   const result = analyzePage(page(), settings)
 
-  assert.equal(result.score, 30)
-  assert.equal(result.level, 'Moderate Risk')
+  assert.equal(result.score, 0)
+  assert.equal(result.level, 'No signals detected')
+  assert.equal(result.issues.length, 0)
   assert.deepEqual(result.categories, {
     Domain: 0,
     Security: 0,
-    Legitimacy: 10,
     'Dark Pattern': 0,
-    Policy: 10,
-    Review: 10,
   })
-  assert.ok(result.issues.every((issue) => issue.evidence))
 })
 
 test('combines multiple findings and caps the score at 100', () => {
@@ -62,14 +56,30 @@ test('combines multiple findings and caps the score at 100', () => {
   assert.equal(result.categories.Domain, 35)
 })
 
-test('does not report missing information when it is visible in the snapshot', () => {
+test('reports concrete technical signals with page-specific evidence', () => {
   const result = analyzePage(page({
-    text: 'Contact us for support. See our privacy policy, returns, and customer reviews.',
-    links: ['https://shop.example/privacy', 'https://shop.example/returns'],
-    linkTexts: ['Privacy policy', 'Returns', 'Customer reviews'],
+    url: 'http://shop.example/',
+    text: 'Product details and shopping information.',
   }), settings)
 
-  assert.equal(result.score, 0)
+  assert.equal(result.score, 70)
+  assert.equal(result.issues.length, 1)
+  assert.equal(result.issues[0].title, 'Page is not using HTTPS')
+  assert.equal(result.issues[0].evidence, 'http: connection')
+})
+
+test('counts captured products and flags explicit counterfeit wording only', () => {
+  const result = analyzePage(page({
+    products: [
+      { name: 'Canvas backpack', url: 'https://shop.example/products/bag', text: 'Canvas backpack ₹1,299' },
+      { name: 'First copy designer watch', url: 'https://shop.example/products/watch', text: 'First copy designer watch ₹999' },
+      { name: 'Duplicate card link', url: 'https://shop.example/products/bag', text: 'Canvas backpack ₹1,299' },
+    ],
+  }), settings)
+
+  assert.equal(result.productAssessment.total, 2)
+  assert.equal(result.productAssessment.warningCount, 1)
+  assert.equal(result.productAssessment.products.find((product) => product.warningText)?.name, 'First copy designer watch')
   assert.equal(result.issues.length, 0)
 })
 
@@ -80,9 +90,6 @@ test('respects disabled analysis settings', () => {
     ...settings,
     security: false,
     darkPatterns: false,
-    legitimacy: false,
-    policies: false,
-    reviews: false,
   })
 
   assert.equal(result.score, 0)

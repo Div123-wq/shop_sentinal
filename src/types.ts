@@ -1,5 +1,5 @@
 export type Severity = 'Low' | 'Medium' | 'High'
-export type RiskLevel = 'Safe' | 'Moderate Risk' | 'High Risk'
+export type RiskLevel = 'No signals detected' | 'Low observed risk' | 'Moderate Risk' | 'High Risk'
 
 export interface Issue {
   category: 'Domain' | 'Security' | 'Legitimacy' | 'Dark Pattern' | 'Policy' | 'Review'
@@ -23,6 +23,21 @@ export interface PageSnapshot {
   insecureResources?: string[]
   structured?: boolean
   contentTruncated?: boolean
+  products?: ProductSnapshot[]
+  productsTruncated?: boolean
+}
+
+export interface ProductSnapshot {
+  name: string
+  url: string
+  text: string
+}
+
+export interface ProductAssessment {
+  total: number
+  warningCount: number
+  products: Array<ProductSnapshot & { warningText?: string }>
+  truncated: boolean
 }
 
 export interface ScanResult {
@@ -34,8 +49,9 @@ export interface ScanResult {
   score: number
   level: RiskLevel
   timestamp: number
-  categories: Record<Issue['category'], number>
+  categories: Partial<Record<Issue['category'], number>>
   issues: Issue[]
+  productAssessment?: ProductAssessment
   summaries: string[]
   limitations?: string[]
 }
@@ -46,9 +62,6 @@ export interface ScanSettings {
   smartScan: boolean
   darkPatterns: boolean
   security: boolean
-  policies: boolean
-  legitimacy: boolean
-  reviews: boolean
   riskThreshold: number
   theme: 'light' | 'dark' | 'auto'
 }

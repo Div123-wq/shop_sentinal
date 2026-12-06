@@ -10,8 +10,18 @@ import {
 } from '@firebase/auth'
 import { ANALYSIS_VERSION, analyzePage } from './analysis'
 import { firebaseAuth } from './firebase'
-import type { Issue, PageSnapshot, ScanResult, ScanSettings } from './types'
+import { prioritizePageLinks } from './page-links'
+import type { Issue, PageSnapshot, ProductAssessment, ProductSnapshot, ScanResult, ScanSettings } from './types'
 import './App.css'
+
+const featuredStores = [
+  { name: 'Amazon', hostname: 'amazon.com', url: 'https://www.amazon.com/', mark: 'a', color: '#b96b00', background: '#fff3df' },
+  { name: 'Flipkart', hostname: 'flipkart.com', url: 'https://www.flipkart.com/', mark: 'f', color: '#1769d2', background: '#eaf2ff' },
+  { name: 'Meesho', hostname: 'meesho.com', url: 'https://www.meesho.com/', mark: 'm', color: '#a82079', background: '#fceafa' },
+  { name: 'Myntra', hostname: 'myntra.com', url: 'https://www.myntra.com/', mark: 'M', color: '#db2b68', background: '#fff0f5' },
+  { name: 'AJIO', hostname: 'ajio.com', url: 'https://www.ajio.com/', mark: 'A', color: '#234b43', background: '#e9f4f0' },
+  { name: 'Nykaa', hostname: 'nykaa.com', url: 'https://www.nykaa.com/', mark: 'N', color: '#d52e83', background: '#fff0f8' },
+]
 
 function App() {
   const isPreview = typeof chrome === 'undefined' || !chrome.tabs
@@ -23,7 +33,7 @@ function App() {
   const [view, setView] = useState<'home' | 'learn' | 'login' | 'signup' | 'overview' | 'issues' | 'history' | 'watchlist' | 'settings'>(isPreview ? 'home' : 'overview')
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
   const [historyQuery, setHistoryQuery] = useState('')
-  const [historyFilter, setHistoryFilter] = useState<'All' | 'Safe' | 'Moderate Risk' | 'High Risk'>('All')
+  const [historyFilter, setHistoryFilter] = useState<'All' | ScanResult['level']>('All')
   const [issueSeverity, setIssueSeverity] = useState<'All' | 'Low' | 'Medium' | 'High'>('All')
   const [issueCategory, setIssueCategory] = useState<'All' | Issue['category']>('All')
   const [toast, setToast] = useState('')
@@ -32,7 +42,7 @@ function App() {
   const [authUser, setAuthUser] = useState<{ name: string; email: string } | null>(null)
   const [authForm, setAuthForm] = useState({ name: '', email: '', password: '', confirmation: '' })
   const [authError, setAuthError] = useState('')
-  const [settings, setSettings] = useState<ScanSettings>({ notifications: true, autoScan: false, smartScan: true, darkPatterns: true, security: true, policies: true, legitimacy: true, reviews: true, riskThreshold: 60, theme: 'light' })
+  const [settings, setSettings] = useState<ScanSettings>({ notifications: true, autoScan: false, smartScan: true, darkPatterns: true, security: true, riskThreshold: 60, theme: 'light' })
 
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.tabs) {
@@ -106,12 +116,13 @@ function App() {
     })
   }, [])
 
-  async function scanPage() {
+  async function scanPage(targetUrl?: string) {
     setScanning(true)
     try {
       if (typeof chrome === 'undefined' || !chrome.tabs) {
-        const liveUrl = normalizeStoreUrl(previewUrl)
+        const liveUrl = normalizeStoreUrl(targetUrl ?? previewUrl)
         setPreviewUrl(liveUrl)
+        if (result?.url !== liveUrl) setResult(null)
         const livePage = await fetchPageSnapshot(liveUrl)
         const scan = analyzePage(livePage, settings)
         setResult(scan)
@@ -124,17 +135,21 @@ function App() {
       }
 
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-      if (!tab.id || !tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://')) {
+      if (tab.id === undefined || !tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://')) {
         throw new Error('Open a regular shopping website before scanning.')
       }
+      await waitForTabToFinishLoading(tab.id)
       let response: { data: PageSnapshot } | undefined
       try {
         response = await chrome.tabs.sendMessage(tab.id, { type: 'COLLECT_PAGE' })
       } catch {
+        response = undefined
+      }
+      if (!response?.data) {
         await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] })
         response = await chrome.tabs.sendMessage(tab.id, { type: 'COLLECT_PAGE' })
       }
-      if (!response?.data) throw new Error('Could not read this page.')
+      if (!response?.data) throw new Error('The active page did not return scan data. Reload the product page and try again; some browser or store pages block extension access.')
       const scan = analyzePage(response.data, settings)
       setResult(scan)
       await chrome.runtime.sendMessage({ type: 'SAVE_SCAN', result: scan })
@@ -285,11 +300,22 @@ function App() {
     if (!result) return
     const text = [
       `Shop Sentinel report: ${result.domain}`,
+      `Page: ${result.title || 'Untitled page'}`,
+      `URL: ${result.url}`,
       `Observed risk: ${result.level} (${result.score}/100)`,
       `Scanned: ${new Date(result.timestamp).toLocaleString()}`,
+      `Findings: ${result.issues.length}`,
+      `Product listings detected: ${result.productAssessment?.total ?? 'not available'}`,
+      `Listings with explicit warning wording: ${result.productAssessment?.warningCount ?? 'not available'}`,
+      `Listings with no flagged wording: ${result.productAssessment ? result.productAssessment.total - result.productAssessment.warningCount : 'not available'}`,
+      'Product wording is not proof of authenticity or fraud.',
+      ...(result.productAssessment?.products.filter((product) => product.warningText).map((product) => `Potential warning: ${product.name} — ${product.warningText}`) ?? []),
+      '',
+      'Scope: Read-only review of one page snapshot. No site crawling, form submission, sign-in, exploit testing, or business-claim verification.',
+      'The score is heuristic and is not a security certification or guarantee of safety.',
       '',
       ...(result.issues.length
-        ? result.issues.map((issue) => `${issue.severity} — ${issue.category}: ${issue.title}\n${issue.description}${issue.evidence ? `\nEvidence: ${issue.evidence}` : ''}`)
+        ? result.issues.map((issue) => `${issue.severity} — ${issue.category}: ${issue.title}\n${issue.description}${issue.evidence ? `\nEvidence: ${issue.evidence}` : ''}\nSuggested next step: ${recommendationForIssue(issue)}`)
         : ['No verifiable warning signals were detected in the captured page content.']),
     ].join('\n')
     try {
@@ -357,6 +383,11 @@ function App() {
     ? history.filter((item) => item.analysisVersion === ANALYSIS_VERSION && item.url === result.url && item.id !== result.id).sort((a, b) => b.timestamp - a.timestamp)[0]
     : undefined
   const scoreDelta = result && previousResult ? result.score - previousResult.score : null
+  const severityCounts = result ? {
+    High: result.issues.filter((issue) => issue.severity === 'High').length,
+    Medium: result.issues.filter((issue) => issue.severity === 'Medium').length,
+    Low: result.issues.filter((issue) => issue.severity === 'Low').length,
+  } : null
 
   return (
     <main className={`app ${theme} ${isPreview ? 'preview' : 'popup'}`}>
@@ -405,7 +436,7 @@ function App() {
           <div className="marketing-section">
             <div className="marketing-section-heading"><span className="marketing-kicker">A calmer way to shop</span><h2>Helpful checks, without the guesswork.</h2><p>Shop Sentinel brings common warning signs together so you can make a more informed choice.</p></div>
             <div className="feature-cards">
-              <article className="feature-card"><div className="feature-art"><img src="/store-scan.svg" alt="" /></div><span className="feature-number">01 / STORE CHECK</span><h3>Look beyond the product page</h3><p>Review visible contact, policy, and site-security signals in one place.</p></article>
+              <article className="feature-card"><div className="feature-art"><img src="/store-scan.svg" alt="" /></div><span className="feature-number">01 / STORE CHECK</span><h3>Inspect observable page signals</h3><p>Review connection, domain, and urgency signals captured from the active page.</p></article>
               <article className="feature-card"><div className="feature-art lavender"><img src="/payment-shield.svg" alt="" /></div><span className="feature-number">02 / CHECKOUT CARE</span><h3>Notice pressure tactics</h3><p>Spot urgency language and checkout details worth a closer look.</p></article>
               <article className="feature-card"><div className="feature-art peach"><img src="/risk-signals.svg" alt="" /></div><span className="feature-number">03 / YOUR CALL</span><h3>Keep your options open</h3><p>See the evidence behind each signal and decide what feels right for you.</p></article>
             </div>
@@ -419,7 +450,7 @@ function App() {
         <section className="guide-page">
           <div className="guide-intro"><span className="marketing-kicker">The Shop Sentinel guide</span><h1>Shop with a little more clarity.</h1><p>A few thoughtful checks can help you understand what a store is showing you—and what it isn’t.</p><button className="marketing-primary" onClick={() => setView('overview')}>Try a store scan <span>→</span></button></div>
           <div className="guide-grid">
-            <article className="guide-card"><img src="/store-scan.svg" alt="" /><span>01</span><h2>Check the basics</h2><p>Look for clear contact details, consistent policies, and a secure connection. A single missing detail is a reason to pause—not proof of a scam.</p></article>
+            <article className="guide-card"><img src="/store-scan.svg" alt="" /><span>01</span><h2>Check the basics</h2><p>Before buying, verify contact details and read return and delivery terms. The scanner only checks the current page; missing information there is not proof it is absent from the whole site.</p></article>
             <article className="guide-card"><img src="/risk-signals.svg" alt="" /><span>02</span><h2>Read the page carefully</h2><p>Be wary of intense countdowns, unusually high-pressure language, or costs that only appear late in checkout. Take time to verify the final total.</p></article>
             <article className="guide-card"><img src="/payment-shield.svg" alt="" /><span>03</span><h2>Protect your information</h2><p>Use payment methods with buyer protections when available, avoid sharing unnecessary details, and contact your bank if a payment seems unfamiliar.</p></article>
           </div>
@@ -457,14 +488,26 @@ function App() {
           <div className="welcome-row"><div><p className="eyebrow">Website protection</p><h1>{tabTitle || 'Ready to protect your checkout'}</h1></div><span className="live-status"><i /> Live</span></div>
           <div className="site-card">
             <div className="site-info"><span className="site-icon">{(isPreview ? safeHostname(previewUrl) : safeHostname(tabUrl)).charAt(0).toUpperCase()}</span><div>{isPreview ? <input className="preview-url" value={previewUrl} onChange={(event) => setPreviewUrl(event.target.value)} aria-label="Store URL" /> : <strong>{safeHostname(tabUrl)}</strong>}<small>{isPreview ? 'Live website analysis' : tabUrl ? 'Current active page' : 'No website selected'}</small></div></div>
-            <div className="site-actions"><button className={`icon-action ${watchlist.includes(currentDomain()) ? 'watched' : ''}`} onClick={toggleWatchlist} aria-label={watchlist.includes(currentDomain()) ? 'Remove from watchlist' : 'Add to watchlist'} title="Watch store">☆</button><button className="icon-action" onClick={copyCurrentUrl} aria-label="Copy URL" title="Copy URL">⧉</button><button className="icon-action" onClick={openCurrentSite} aria-label="Open website" title="Open website">↗</button><button className="scan-button" onClick={scanPage} disabled={scanning}>{scanning ? <><span className="spinner" />Scanning</> : 'Scan page'}</button></div>
+            <div className="site-actions"><button className={`icon-action ${watchlist.includes(currentDomain()) ? 'watched' : ''}`} onClick={toggleWatchlist} aria-label={watchlist.includes(currentDomain()) ? 'Remove from watchlist' : 'Add to watchlist'} title="Watch store">☆</button><button className="icon-action" onClick={copyCurrentUrl} aria-label="Copy URL" title="Copy URL">⧉</button><button className="icon-action" onClick={openCurrentSite} aria-label="Open website" title="Open website">↗</button><button className="scan-button" onClick={() => void scanPage()} disabled={scanning}>{scanning ? <><span className="spinner" />Scanning</> : 'Scan page'}</button></div>
           </div>
+
+          {isPreview && <div className="store-picker">
+            <div className="store-picker-heading"><div><p className="eyebrow">Quick scan</p><h2>Popular stores</h2></div><span>One homepage per scan</span></div>
+            <div className="store-picker-grid">{featuredStores.map((store) => (
+              <button className="store-shortcut" key={store.name} onClick={() => void scanPage(store.url)} disabled={scanning} aria-label={`Scan ${store.name} homepage`}>
+                <span className="store-shortcut-mark" style={{ color: store.color, background: store.background }} aria-hidden="true">{store.mark}</span>
+                <span className="store-shortcut-copy"><strong>{store.name}</strong><small>{store.hostname}</small></span>
+                <span className="store-shortcut-action">{scanning && previewUrl === store.url ? 'Scanning…' : 'Scan →'}</span>
+              </button>
+            ))}</div>
+            <p className="store-picker-note">Choose a store to scan its homepage. Use the URL field above for a different store or regional website.</p>
+          </div>}
 
           {result ? (
             <>
               <div className={`score-card ${levelClass}`}>
                 <div className="score-ring"><strong>{result.score}</strong><span>/100</span></div>
-                <div className="score-copy"><p>Observed page risk score</p><h2>{result.issues.length === 0 ? 'No issues detected' : result.level === 'Safe' ? 'Low observed risk' : result.level}</h2><small>{result.issues.length ? `${result.issues.length} observed signal${result.issues.length === 1 ? '' : 's'} found` : 'No verifiable warning signals found in the captured page'}</small>{scoreDelta !== null && <span className={`score-change ${scoreDelta > 0 ? 'worse' : scoreDelta < 0 ? 'better' : 'same'}`}>{scoreDelta > 0 ? '↑' : scoreDelta < 0 ? '↓' : '•'} {Math.abs(scoreDelta)} pts since prior scan</span>}</div>
+                <div className="score-copy"><p>Observed page risk score</p><h2>{result.level}</h2><small>{result.issues.length ? `${result.issues.length} evidence-backed signal${result.issues.length === 1 ? '' : 's'} found` : 'No verifiable warning signals found in this page snapshot—not a guarantee of safety.'}</small>{scoreDelta !== null && <span className={`score-change ${scoreDelta > 0 ? 'worse' : scoreDelta < 0 ? 'better' : 'same'}`}>{scoreDelta > 0 ? '↑' : scoreDelta < 0 ? '↓' : '•'} {Math.abs(scoreDelta)} pts since prior scan</span>}</div>
                 <button onClick={() => setView('issues')} aria-label="View issues">›</button>
               </div>
               <div className="category-grid">
@@ -473,16 +516,17 @@ function App() {
                 ))}
               </div>
               <div className="summary-card"><div className="summary-heading"><h3>Recent findings</h3><button onClick={() => setView('issues')}>View all</button></div>{result.summaries.slice(0, 3).map((summary) => <p key={summary}><span>•</span>{summary}</p>)}</div>
+              {result.productAssessment && <ProductAssessmentPanel assessment={result.productAssessment} />}
               <div className="scan-limits"><strong>What this means</strong><p>The score adds 70 points for each high, 35 for each medium, and 10 for each low signal, up to 100. It only reflects this page snapshot; it cannot prove a store is trustworthy or verify claims such as stock limits.</p>{result.limitations?.map((limitation) => <p key={limitation}>{limitation}</p>)}</div>
               <div className="checkout-guide">
                 <img src="/checkout-check.svg" alt="" />
-                <div><strong>{result.issues.length === 0 ? 'Checkout readiness check' : 'Review before checkout'}</strong><p>{result.issues.length === 0 ? 'Verify the final total, delivery details, and secure payment form.' : 'Pause and review the detected issues before entering payment details.'}</p></div>
+                <div><strong>{result.issues.length === 0 ? 'Before checkout' : 'Review before checkout'}</strong><p>{result.issues.length === 0 ? 'Verify the final total, delivery details, and secure payment form.' : 'Pause and review the detected issues before entering payment details.'}</p></div>
               </div>
             </>
           ) : (
             <>
-              <div className="hero-card"><div className="hero-visual"><img src="/security-illustration.svg" alt="Shield protecting an online shopping bag" /></div><h2>Shop safely, every click</h2><p>Analyze scams, dark patterns, policies, security signals, and risky checkout experiences.</p><div className="feature-pills"><span>✓ AI analysis</span><span>✓ Privacy first</span><span>✓ Instant report</span></div></div>
-              <div className="stats-row"><div><strong>{history.length}</strong><span>Total scans</span></div><div><strong>{noIssueCount}</strong><span>No issues found</span></div><div><strong>{history.length - noIssueCount}</strong><span>With signals</span></div></div>
+              <div className="hero-card"><div className="hero-visual"><img src="/security-illustration.svg" alt="Shield protecting an online shopping bag" /></div><h2>Shop with more clarity</h2><p>Review visible page signals, connection details, and store information before checkout.</p><div className="feature-pills"><span>✓ Evidence-led checks</span><span>✓ Privacy first</span><span>✓ Printable report</span></div></div>
+              <div className="stats-row"><div><strong>{history.length}</strong><span>Total scans</span></div><div><strong>{noIssueCount}</strong><span>No signals detected</span></div><div><strong>{history.length - noIssueCount}</strong><span>With signals</span></div></div>
             </>
           )}
         </section>
@@ -491,17 +535,42 @@ function App() {
       {view === 'issues' && (
         <section><div className="section-heading"><div><p className="eyebrow">Latest scan</p><h2>Detected issues</h2></div><div className="heading-actions">{result && <><button className="secondary-button" onClick={copyFindings}>Copy</button><button className="secondary-button" onClick={printReport}>Print</button><button className="secondary-button" onClick={exportReport}>Export</button></>}<span className="issue-count">{result?.issues.length ?? 0}</span></div></div>
           <p className="scan-disclaimer">Only signals found in this page snapshot are listed. Each finding includes captured evidence or explains what page content was checked. The score is informational, not a guarantee of safety.</p>
-          {result && result.issues.length > 0 && <div className="issue-tools"><select value={issueSeverity} onChange={(event) => setIssueSeverity(event.target.value as typeof issueSeverity)} aria-label="Filter issues by severity"><option>All</option><option>Low</option><option>Medium</option><option>High</option></select><select value={issueCategory} onChange={(event) => setIssueCategory(event.target.value as typeof issueCategory)} aria-label="Filter issues by category"><option>All</option>{(['Domain', 'Security', 'Legitimacy', 'Dark Pattern', 'Policy', 'Review'] as Issue['category'][]).map((category) => <option key={category}>{category}</option>)}</select></div>}
-          {!result || result.issues.length === 0 ? <div className="empty compact"><span className="empty-icon">✓</span><h3>No issues found</h3><p>This page has no detected warning signals yet.</p></div> : result.issues.filter((issue) => (issueSeverity === 'All' || issue.severity === issueSeverity) && (issueCategory === 'All' || issue.category === issueCategory)).map((issue, index) => (
-            <article className="issue" key={`${issue.title}-${index}`}><span className={`severity ${issue.severity.toLowerCase()}`}>{issue.severity}</span><div><h3>{issue.title}</h3><p>{issue.description}</p>{issue.evidence && <blockquote className="issue-evidence">“{issue.evidence}”</blockquote>}<small>{issue.category}</small></div></article>
+          {result && severityCounts && (
+            <article className="assessment-report">
+              <div className="report-print-header"><div><strong>Shop Sentinel</strong><span>Read-only website signal assessment</span></div><small>Prepared locally from this scan record</small></div>
+              <div className="report-cover">
+                <div><p className="eyebrow">Assessment report</p><h2>{result.domain}</h2><p>{result.title || 'Untitled page'}</p><code>{result.url}</code></div>
+                <div className={`report-score ${result.level.toLowerCase().replace(/\s/g, '-')}`}><strong>{result.score}</strong><span>/100</span><small>{result.level}</small></div>
+              </div>
+              <div className="report-meta">
+                <div><span>Page scanned</span><strong>{new Date(result.timestamp).toLocaleString()}</strong></div>
+                <div><span>Findings</span><strong>{result.issues.length}</strong></div>
+                <div><span>Assessment ID</span><strong>{result.id}</strong></div>
+              </div>
+              {result.productAssessment && <ProductAssessmentPanel assessment={result.productAssessment} report />}
+              <div className="report-category-block"><strong>Category observations</strong><div className="report-categories">{Object.entries(result.categories).map(([category, score]) => <div key={category}><span>{category}</span><b>{score}</b></div>)}</div></div>
+              <div className="report-severity">
+                <span><i className="high" />{severityCounts.High} High</span>
+                <span><i className="medium" />{severityCounts.Medium} Medium</span>
+                <span><i className="low" />{severityCounts.Low} Low</span>
+              </div>
+              <div className="report-scope"><strong>Scope and methodology</strong><p>This is a read-only review of one page snapshot. It checks visible page text and links, the page connection, and available form and resource details. It does not crawl the rest of the site, submit forms, sign in, perform exploit tests, or verify business claims. A missing signal is not proof that information is absent elsewhere.</p><p>The observed-risk score is a heuristic: 70 points per High, 35 per Medium, and 10 per Low finding, capped at 100. Category observations use the same weights and cap. The risk label follows the configured threshold; these scores are not a security certification or guarantee of safety.</p>{result.limitations?.map((limitation) => <p key={limitation}>{limitation}</p>)}</div>
+            </article>
+          )}
+          {result && result.issues.length > 0 && <div className="issue-tools"><select value={issueSeverity} onChange={(event) => setIssueSeverity(event.target.value as typeof issueSeverity)} aria-label="Filter issues by severity"><option>All</option><option>Low</option><option>Medium</option><option>High</option></select><select value={issueCategory} onChange={(event) => setIssueCategory(event.target.value as typeof issueCategory)} aria-label="Filter issues by category"><option>All</option>{(['Domain', 'Security', 'Dark Pattern'] as Issue['category'][]).map((category) => <option key={category}>{category}</option>)}</select></div>}
+          {!result || result.issues.length === 0 ? <div className="empty compact"><span className="empty-icon">✓</span><h3>No warning signals detected</h3><p>This scan only checks the captured page and cannot confirm the website is safe.</p></div> : result.issues.filter((issue) => (issueSeverity === 'All' || issue.severity === issueSeverity) && (issueCategory === 'All' || issue.category === issueCategory)).map((issue, index) => (
+            <article className="issue visible-finding" key={`${issue.title}-${index}`}><span className={`severity ${issue.severity.toLowerCase()}`}>{issue.severity}</span><div><h3>{issue.title}</h3><p>{issue.description}</p>{issue.evidence && <blockquote className="issue-evidence">“{issue.evidence}”</blockquote>}<small>{issue.category}</small><p className="issue-recommendation"><strong>Suggested next step:</strong> {recommendationForIssue(issue)}</p></div></article>
           ))}
-          {result && result.issues.length > 0 && result.issues.filter((issue) => (issueSeverity === 'All' || issue.severity === issueSeverity) && (issueCategory === 'All' || issue.category === issueCategory)).length === 0 && <div className="empty compact"><span className="empty-icon">⌕</span><h3>No matching issues</h3><p>Adjust your severity or category filters.</p></div>}
+          {result && result.issues.length > 0 && <div className="print-findings"><h3>All findings</h3>{result.issues.map((issue, index) => (
+            <article className="issue" key={`print-${issue.title}-${index}`}><span className={`severity ${issue.severity.toLowerCase()}`}>{issue.severity}</span><div><h3>{issue.title}</h3><p>{issue.description}</p>{issue.evidence && <blockquote className="issue-evidence">“{issue.evidence}”</blockquote>}<small>{issue.category}</small><p className="issue-recommendation"><strong>Suggested next step:</strong> {recommendationForIssue(issue)}</p></div></article>
+          ))}</div>}
+          {result && result.issues.length > 0 && result.issues.filter((issue) => (issueSeverity === 'All' || issue.severity === issueSeverity) && (issueCategory === 'All' || issue.category === issueCategory)).length === 0 && <div className="empty compact filtered-empty"><span className="empty-icon">⌕</span><h3>No matching issues</h3><p>Adjust your severity or category filters.</p></div>}
         </section>
       )}
 
       {view === 'history' && (
         <section><div className="section-heading"><div><p className="eyebrow">Protected activity</p><h2>Scan history</h2></div>{history.length > 0 && <div className="heading-actions"><button className="secondary-button" onClick={exportHistory}>Export CSV</button><button className="text-danger" onClick={clearHistory}>Clear</button></div>}</div>
-          {history.length > 0 && <div className="history-tools"><input type="search" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} placeholder="Search stores..." aria-label="Search scan history" /><select value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value as typeof historyFilter)}><option>All</option><option>Safe</option><option>Moderate Risk</option><option>High Risk</option></select></div>}
+          {history.length > 0 && <div className="history-tools"><input type="search" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} placeholder="Search stores..." aria-label="Search scan history" /><select value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value as typeof historyFilter)}><option>All</option><option>No signals detected</option><option>Low observed risk</option><option>Moderate Risk</option><option>High Risk</option></select></div>}
           {history.length === 0 ? <div className="empty compact"><span className="empty-icon">◷</span><h3>No scan history</h3><p>Scan a shopping page to build your history.</p></div> : history.filter((item) => (historyFilter === 'All' || item.level === historyFilter) && `${item.domain} ${item.title}`.toLowerCase().includes(historyQuery.toLowerCase())).map((item) => (
             <button className="history-item" key={item.id} onClick={() => { setResult(item); setView('overview') }}><span className="history-icon">{item.domain.charAt(0).toUpperCase()}</span><div><strong>{item.domain}</strong><span>{new Date(item.timestamp).toLocaleString()}</span></div><b className={item.level.toLowerCase().replace(/\s/g, '-')}>{item.score}</b></button>
           ))}
@@ -524,12 +593,9 @@ function App() {
         <section className="settings"><div className="section-heading"><div><p className="eyebrow">Preferences</p><h2>Protection settings</h2></div></div>
           <label><span><strong>High-risk notifications</strong><small>Alert when the custom threshold is exceeded</small></span><input type="checkbox" checked={settings.notifications} onChange={(event) => updateSetting('notifications', event.target.checked)} /></label>
           <label><span><strong>Automatic page rescan</strong><small>Update findings after tab or page navigation</small></span><input type="checkbox" checked={settings.autoScan} onChange={(event) => updateSetting('autoScan', event.target.checked)} /></label>
-          <label><span><strong>Smart scam detection</strong><small>Analyze visible text, urgency, and checkout signals</small></span><input type="checkbox" checked={settings.smartScan} onChange={(event) => updateSetting('smartScan', event.target.checked)} /></label>
-          <label><span><strong>Dark pattern detection</strong><small>Scarcity, hidden costs, and forced actions</small></span><input type="checkbox" checked={settings.darkPatterns} onChange={(event) => updateSetting('darkPatterns', event.target.checked)} /></label>
+          <label><span><strong>Page signal analysis</strong><small>Analyze visible text and urgency wording on this page</small></span><input type="checkbox" checked={settings.smartScan} onChange={(event) => updateSetting('smartScan', event.target.checked)} /></label>
+          <label><span><strong>Urgency wording checks</strong><small>Look for time or stock pressure language in the captured page</small></span><input type="checkbox" checked={settings.darkPatterns} onChange={(event) => updateSetting('darkPatterns', event.target.checked)} /></label>
           <label><span><strong>Security checks</strong><small>HTTPS, insecure forms, and mixed content</small></span><input type="checkbox" checked={settings.security} onChange={(event) => updateSetting('security', event.target.checked)} /></label>
-          <label><span><strong>Policy checks</strong><small>Return, refund, shipping, privacy, and terms</small></span><input type="checkbox" checked={settings.policies} onChange={(event) => updateSetting('policies', event.target.checked)} /></label>
-          <label><span><strong>Legitimacy checks</strong><small>Contact, About, and trust evidence</small></span><input type="checkbox" checked={settings.legitimacy} onChange={(event) => updateSetting('legitimacy', event.target.checked)} /></label>
-          <label><span><strong>Review quality checks</strong><small>Detect suspicious review language and weak trust signals</small></span><input type="checkbox" checked={settings.reviews} onChange={(event) => updateSetting('reviews', event.target.checked)} /></label>
           <label className="range-setting"><span><strong>High-risk threshold</strong><small>Current threshold: {settings.riskThreshold}/100</small></span><input type="range" min="40" max="80" step="5" value={settings.riskThreshold} onChange={(event) => updateSetting('riskThreshold', Number(event.target.value))} /></label>
           <label><span><strong>Appearance</strong><small>Choose dashboard theme</small></span><select value={settings.theme} onChange={(event) => updateSetting('theme', event.target.value as ScanSettings['theme'])}><option value="light">Light</option><option value="dark">Dark</option><option value="auto">Auto</option></select></label>
           <div className="privacy-note"><span>🔒</span><p><strong>Privacy-first scanning</strong><br />Findings are based on the current page snapshot and are cached separately for every URL.</p></div>
@@ -542,6 +608,23 @@ function App() {
 
 function safeHostname(url: string): string {
   try { return new URL(normalizeStoreUrl(url)).hostname.replace(/^www\./, '') } catch { return 'Browser preview' }
+}
+
+function recommendationForIssue(issue: Issue): string {
+  switch (issue.category) {
+    case 'Domain':
+      return 'Check the exact spelling against a trusted source you already know before sharing information.'
+    case 'Security':
+      return 'Do not enter sensitive information until the connection and any relevant form destination are secure.'
+    case 'Legitimacy':
+      return 'Look for independently verifiable business contact details before making a purchase.'
+    case 'Dark Pattern':
+      return 'Ignore the pressure to act quickly and verify any time or stock claim independently.'
+    case 'Policy':
+      return 'Read the complete return, delivery, privacy, and payment terms before ordering.'
+    case 'Review':
+      return 'Compare independent reviews and do not rely only on testimonials displayed by the store.'
+  }
 }
 
 function normalizeStoreUrl(input: string): string {
@@ -603,6 +686,35 @@ function firebaseAuthErrorMessage(error: unknown): string {
   }
 }
 
+function ProductAssessmentPanel({ assessment, report = false }: { assessment: ProductAssessment; report?: boolean }) {
+  const flaggedProducts = assessment.products.filter((product) => product.warningText)
+  return (
+    <article className={`product-assessment${report ? ' report-product-assessment' : ''}`}>
+      <div className="product-assessment-heading">
+        <div><p className="eyebrow">{report ? 'Product listing review' : 'Visible product check'}</p><h3>{assessment.total} product{assessment.total === 1 ? '' : 's'} detected</h3></div>
+        <span>{assessment.warningCount} flagged</span>
+      </div>
+      <div className="product-count-grid">
+        <div><strong>{assessment.total}</strong><span>Listings detected</span></div>
+        <div className="product-count-warning"><strong>{assessment.warningCount}</strong><span>Explicit warning wording</span></div>
+        <div><strong>{assessment.total - assessment.warningCount}</strong><span>No flagged wording</span></div>
+      </div>
+      {assessment.total === 0
+        ? <p className="product-assessment-note">No product listings could be reliably identified in this page snapshot. Try a category or search-results page, or scan the live page with the extension.</p>
+        : <p className="product-assessment-note">“No flagged wording” does not prove a product is genuine; flagged wording is a reason to review, not proof of a scam.</p>}
+      {flaggedProducts.length > 0 && (
+        <ul className="product-warning-list">
+          {flaggedProducts.slice(0, 5).map((product, index) => (
+            <li key={`${product.url}-${index}`}><strong>{product.name}</strong><span>{product.warningText}</span></li>
+          ))}
+        </ul>
+      )}
+      {assessment.warningCount > 5 && <p className="product-assessment-note">Showing 5 of {assessment.warningCount} flagged listings.</p>}
+      {assessment.truncated && <p className="product-assessment-note">The scan found more than 100 listings; counts cover the first 100 unique products captured.</p>}
+    </article>
+  )
+}
+
 export default App
 
 async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
@@ -654,6 +766,11 @@ async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
       }
     }
     const anchors = Array.from(document.querySelectorAll('a'))
+    const pageLinks = prioritizePageLinks(anchors.map((anchor) => ({
+      url: resolveUrl(anchor.getAttribute('href')),
+      text: anchor.textContent?.trim() || anchor.getAttribute('aria-label')?.trim() || '',
+    })).filter((link) => Boolean(link.url)))
+    const productCapture = collectProducts(document, baseUrl.href)
     const text = document.body?.innerText ?? document.body?.textContent ?? ''
     return {
       url: parsedUrl.href,
@@ -661,8 +778,8 @@ async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
       text: text.slice(0, 12000),
       headings: Array.from(document.querySelectorAll('h1,h2,h3')).map((element) => element.textContent?.trim() ?? '').filter(Boolean).slice(0, 40),
       buttons: Array.from(document.querySelectorAll('button,a')).map((element) => element.textContent?.trim() ?? '').filter(Boolean).slice(0, 80),
-      links: anchors.map((anchor) => resolveUrl(anchor.getAttribute('href'))).filter(Boolean).slice(0, 100),
-      linkTexts: anchors.map((anchor) => anchor.textContent?.trim() ?? '').filter(Boolean).slice(0, 100),
+      links: pageLinks.map((link) => link.url),
+      linkTexts: pageLinks.map((link) => link.text).filter(Boolean),
       forms: Array.from(document.forms).map((form) => ({
         action: form.getAttribute('action') ? resolveUrl(form.getAttribute('action')) : parsedUrl.href,
         passwordFields: form.querySelectorAll('input[type="password"]').length,
@@ -676,9 +793,122 @@ async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
           .filter((resourceUrl) => resourceUrl.startsWith('http://'))
           .slice(0, 20)
         : [],
+      products: productCapture.products,
+      productsTruncated: productCapture.truncated,
       structured: true,
       contentTruncated: payload.truncated,
     }
+  }
+
+  function collectProducts(source: Document, pageUrl: string): { products: ProductSnapshot[]; truncated: boolean } {
+    const products = new Map<string, ProductSnapshot>()
+    let truncated = false
+    let productBaseUrl = pageUrl
+    const declaredBase = source.querySelector('base[href]')?.getAttribute('href')
+    if (declaredBase) {
+      try {
+        productBaseUrl = new URL(declaredBase, pageUrl).href
+      } catch {
+        productBaseUrl = pageUrl
+      }
+    }
+    const addProduct = (nameValue: string, urlValue: string, textValue: string) => {
+      const name = nameValue.trim().replace(/\s+/g, ' ').slice(0, 200)
+      if (!name) return
+      let url = pageUrl
+      try {
+        const parsed = new URL(urlValue || pageUrl, productBaseUrl)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
+        url = parsed.href
+      } catch {
+        return
+      }
+      let key = name.toLowerCase()
+      if (url !== pageUrl) {
+        const canonical = new URL(url)
+        canonical.hash = ''
+        canonical.search = ''
+        key = canonical.href
+      }
+      if (products.has(key)) return
+      if (products.size >= 100) {
+        truncated = true
+        return
+      }
+      products.set(key, { name, url, text: textValue.trim().replace(/\s+/g, ' ').slice(0, 600) })
+    }
+
+    const visitStructuredData = (value: unknown) => {
+      if (Array.isArray(value)) {
+        value.forEach(visitStructuredData)
+        return
+      }
+      if (!value || typeof value !== 'object') return
+      const record = value as Record<string, unknown>
+      const typeValue = record['@type']
+      const types = typeof typeValue === 'string' ? [typeValue] : Array.isArray(typeValue) ? typeValue.filter((type): type is string => typeof type === 'string') : []
+      if (types.some((type) => type.slice(Math.max(type.lastIndexOf('/'), type.lastIndexOf('#')) + 1).toLowerCase() === 'product') && typeof record.name === 'string') {
+        const offer = Array.isArray(record.offers) ? record.offers[0] : record.offers
+        const offerUrl = offer && typeof offer === 'object' && 'url' in offer && typeof offer.url === 'string' ? offer.url : ''
+        const productUrl = typeof record.url === 'string' ? record.url : offerUrl
+        const description = typeof record.description === 'string' ? record.description : ''
+        addProduct(record.name, productUrl, `${record.name} ${description}`)
+      }
+      Object.values(record).forEach(visitStructuredData)
+    }
+
+    for (const script of source.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        visitStructuredData(JSON.parse(script.textContent ?? ''))
+      } catch {
+        continue
+      }
+    }
+
+    for (const element of source.querySelectorAll<HTMLElement>('[itemtype]')) {
+      const itemTypes = (element.getAttribute('itemtype') ?? '').split(/\s+/)
+      if (!itemTypes.some((type) => type.slice(Math.max(type.lastIndexOf('/'), type.lastIndexOf('#')) + 1).toLowerCase() === 'product')) continue
+      const nameElement = element.querySelector<HTMLElement>('[itemprop="name"]')
+      const urlElement = element.querySelector<HTMLElement>('[itemprop="url"]')
+      const descriptionElement = element.querySelector<HTMLElement>('[itemprop="description"]')
+      const name = nameElement?.getAttribute('content') || nameElement?.textContent?.trim() || ''
+      const productUrl = urlElement?.getAttribute('href') || urlElement?.getAttribute('content') || ''
+      const description = descriptionElement?.getAttribute('content') || descriptionElement?.textContent?.trim() || ''
+      addProduct(name, productUrl, `${name} ${description} ${(element.innerText || element.textContent || '').trim()}`)
+    }
+
+    const productPath = /\/(?:dp|gp\/product|product|products|p|item|itm|catalogue|catalog|pl|goods)\/[^/?#]+|\/buy(?:[/?#]|$)/i
+    const pricePattern = /(?:₹|Rs\.?|INR|[$£€])\s?[\d,]+|\b\d[\d,]*(?:\.\d{1,2})?\s?(?:INR|USD|EUR|GBP)\b/i
+    const productCardSelector = '[itemtype*="Product"],[data-product-id],[data-testid*="product"],[class*="product-card"],[class*="productCard"]'
+    for (const anchor of source.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+      let productUrl: string
+      try {
+        productUrl = new URL(anchor.getAttribute('href') ?? '', productBaseUrl).href
+      } catch {
+        continue
+      }
+      const productPathMatch = productPath.test(new URL(productUrl).pathname)
+      const productCard = anchor.closest<HTMLElement>(productCardSelector)
+      if (!productPathMatch && !productCard) continue
+      const anchorText = (anchor.innerText || anchor.textContent || '').replace(/\s+/g, ' ').trim()
+      const imageText = Array.from(anchor.querySelectorAll('img')).map((image) => image.alt.trim()).filter(Boolean).join(' ')
+      let cardText = ''
+      let container = productCard ?? anchor.parentElement
+      for (let depth = 0; container && depth < 6; depth += 1, container = container.parentElement) {
+        const candidate = (container.innerText || container.textContent || '').replace(/\s+/g, ' ').trim()
+        if (candidate.length > 900) break
+        if (candidate.length >= 15 && (pricePattern.test(candidate) || productPathMatch || container.matches(productCardSelector))) {
+          cardText = candidate
+          break
+        }
+      }
+      const usefulAnchorText = anchorText.length >= 5 && !/^(?:buy now|shop now|view product|view details|quick view|add to cart|shop all|view all|see all|browse all)$/i.test(anchorText)
+      const name = usefulAnchorText ? anchorText : imageText || cardText.slice(0, 200)
+      if (!name) continue
+      addProduct(name, productUrl, cardText || name)
+    }
+
+    return { products: [...products.values()], truncated }
   }
 
   return {
@@ -692,4 +922,30 @@ async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
     structured: false,
     contentTruncated: payload.truncated,
   }
+}
+
+async function waitForTabToFinishLoading(tabId: number): Promise<void> {
+  const tab = await chrome.tabs.get(tabId)
+  if (tab.status === 'complete') return
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const finish = (error?: Error) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timeout)
+      chrome.tabs.onUpdated.removeListener(onUpdated)
+      if (error) reject(error)
+      else resolve()
+    }
+    const timeout = window.setTimeout(() => finish(new Error('The product page is still loading. Wait for it to finish, then scan again.')), 15000)
+    const onUpdated = (updatedTabId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
+      if (updatedTabId !== tabId || changeInfo.status !== 'complete') return
+      finish()
+    }
+    chrome.tabs.onUpdated.addListener(onUpdated)
+    chrome.tabs.get(tabId).then((currentTab) => {
+      if (currentTab.status === 'complete') finish()
+    }, (error: unknown) => finish(error instanceof Error ? error : new Error('Could not check whether the product page finished loading.')))
+  })
 }

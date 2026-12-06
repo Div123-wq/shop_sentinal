@@ -1,6 +1,6 @@
-import type { Issue, PageSnapshot, RiskLevel, ScanResult, ScanSettings } from './types'
+import type { Issue, PageSnapshot, ProductSnapshot, RiskLevel, ScanResult, ScanSettings } from './types'
 
-export const ANALYSIS_VERSION = 3
+export const ANALYSIS_VERSION = 7
 
 const urgencyPatterns = [
   /\bonly\s+\d+\s+(?:left|remaining)\b/i,
@@ -8,6 +8,8 @@ const urgencyPatterns = [
   /\b(?:sale|offer)\s+ends?\s+(?:today|tonight|in\s+\d+\s+(?:minutes?|hours?))\b/i,
   /\bcountdown\s+ends?\s+(?:in\s+)?\d+/i,
 ]
+
+const counterfeitWordingPattern = /\b(?:counterfeit|replica|(?:first|1st)[ -]?copy|knock[- ]?off|imitation|fake)\b/i
 
 function severityPoints(severity: Issue['severity']): number {
   return severity === 'High' ? 70 : severity === 'Medium' ? 35 : 10
@@ -32,9 +34,7 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
   const url = new URL(page.url)
   const domain = url.hostname.replace(/^www\./, '')
   const linkText = (page.linkTexts ?? []).join(' ')
-  const linkUrls = page.links.join(' ')
   const visibleText = `${page.title} ${page.text} ${page.headings.join(' ')} ${page.buttons.join(' ')} ${linkText}`
-  const capturedText = `${visibleText} ${linkUrls}`
   const securityEnabled = settings?.security !== false
   const darkPatternsEnabled = settings?.darkPatterns !== false
   const smartScanEnabled = settings?.smartScan !== false
@@ -115,59 +115,33 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
     }
   }
 
-  if (page.structured !== false && capturedText.trim()) {
-    if (settings?.legitimacy !== false) {
-      const hasContactDetails = /\b(?:contact(?:\s+us)?|support|customer service|help center|about us|phone|call us)\b|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(capturedText)
-      if (!hasContactDetails) {
-        issues.push({
-          category: 'Legitimacy',
-          title: 'No contact details found in this page snapshot',
-          description: 'No contact, support, phone, or email details were detected in the content captured from this page. This does not mean they are absent elsewhere on the site.',
-          severity: 'Low',
-          evidence: 'Checked captured page text and link labels; no contact details matched.',
-        })
-      }
-    }
-
-    if (settings?.policies !== false) {
-      const hasPolicyInfo = /\b(?:privacy|terms|refunds?|returns?|shipping|delivery|cancellations?|legal)\b/i.test(capturedText)
-      if (!hasPolicyInfo) {
-        issues.push({
-          category: 'Policy',
-          title: 'No policy information found in this page snapshot',
-          description: 'No privacy, terms, returns, refund, shipping, or delivery information was detected in the captured page or links.',
-          severity: 'Low',
-          evidence: `Checked ${page.links.length} captured links and visible page text.`,
-        })
-      }
-    }
-
-    if (settings?.reviews !== false) {
-      const hasReviewInfo = /\b(?:customer\s+)?reviews?\b|\bratings?\b|\b[1-5]\s*(?:\/\s*5|stars?)\b|★/i.test(capturedText)
-      if (!hasReviewInfo) {
-        issues.push({
-          category: 'Review',
-          title: 'No reviews or ratings found in this page snapshot',
-          description: 'No review or rating details were detected in the captured content. This is not evidence that the site has no reviews.',
-          severity: 'Low',
-          evidence: 'Checked captured page text and link labels for review or rating details.',
-        })
-      }
-    }
+  const products = uniqueProducts(page.products ?? [], page.url).slice(0, 100)
+  const assessedProducts = products.map((product) => ({
+    ...product,
+    warningText: findEvidence(`${product.name} ${product.text}`, counterfeitWordingPattern),
+  }))
+  const productAssessment = {
+    total: assessedProducts.length,
+    warningCount: assessedProducts.filter((product) => product.warningText).length,
+    products: assessedProducts,
+    truncated: page.productsTruncated === true,
   }
 
   const categories = {
     Domain: categoryScore(issues, 'Domain'),
     Security: categoryScore(issues, 'Security'),
-    Legitimacy: categoryScore(issues, 'Legitimacy'),
     'Dark Pattern': categoryScore(issues, 'Dark Pattern'),
-    Policy: categoryScore(issues, 'Policy'),
-    Review: categoryScore(issues, 'Review'),
   }
 
   const score = Math.min(100, issues.reduce((total, issue) => total + severityPoints(issue.severity), 0))
   const riskThreshold = Math.min(80, Math.max(40, settings?.riskThreshold ?? 60))
-  const level: RiskLevel = score <= 25 ? 'Safe' : score <= riskThreshold ? 'Moderate Risk' : 'High Risk'
+  const level: RiskLevel = score === 0
+    ? 'No signals detected'
+    : score <= 25
+      ? 'Low observed risk'
+      : score <= riskThreshold
+        ? 'Moderate Risk'
+        : 'High Risk'
 
   return {
     analysisVersion: ANALYSIS_VERSION,
@@ -180,9 +154,34 @@ export function analyzePage(page: PageSnapshot, settings?: ScanSettings): ScanRe
     timestamp: Date.now(),
     categories,
     issues,
+    productAssessment,
     summaries: issues.length
       ? issues.slice(0, 4).map((issue) => `${issue.title}: ${issue.description}`)
       : ['No verifiable warning signals were detected in the captured page content.'],
-    limitations: page.contentTruncated ? ['The page exceeded the scan size limit; content near the end may not have been analyzed.'] : [],
+    limitations: [
+      ...(page.contentTruncated ? ['The page exceeded the scan size limit; content near the end may not have been analyzed.'] : []),
+      ...(page.productsTruncated ? ['More than 100 product listings were detected; product wording checks were limited to the first 100 unique listings.'] : []),
+    ],
   }
+}
+
+function uniqueProducts(products: ProductSnapshot[], pageUrl: string): ProductSnapshot[] {
+  const unique = new Map<string, ProductSnapshot>()
+  for (const product of products) {
+    const name = product.name.trim()
+    if (!name) continue
+    let key = name.toLocaleLowerCase()
+    try {
+      const url = new URL(product.url, pageUrl)
+      if (url.protocol === 'http:' || url.protocol === 'https:') {
+        url.hash = ''
+        url.search = ''
+        key = url.href
+      }
+    } catch {
+      // Fall back to the product name when the captured URL is invalid.
+    }
+    if (!unique.has(key)) unique.set(key, { ...product, name })
+  }
+  return [...unique.values()]
 }

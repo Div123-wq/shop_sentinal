@@ -3,40 +3,17 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import * as tls from 'node:tls'
 import { defineConfig, type Plugin } from 'vite'
+import { isPublicAddress } from './src/network.ts'
 
 const MAX_SCAN_BYTES = 2 * 1024 * 1024
 const MAX_REDIRECTS = 5
+const trustedCaCertificates = typeof tls.getCACertificates === 'function'
+  ? [...tls.getCACertificates('default'), ...tls.getCACertificates('system')]
+  : undefined
 
 class ScanRequestError extends Error {}
-
-function isPublicIpv4(address: string): boolean {
-  const octets = address.split('.').map(Number)
-  if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return false
-  const [first, second, third] = octets
-  if (first === 0 || first === 10 || first === 127 || first >= 224) return false
-  if (first === 100 && second >= 64 && second <= 127) return false
-  if (first === 169 && second === 254) return false
-  if (first === 172 && second >= 16 && second <= 31) return false
-  if (first === 192 && (second === 0 || second === 168 || (second === 88 && third === 99))) return false
-  if (first === 198 && (second === 18 || second === 19 || (second === 51 && third === 100))) return false
-  if (first === 203 && second === 0 && third === 113) return false
-  return true
-}
-
-function isPublicAddress(address: string, family: number): boolean {
-  if (family === 4) return isPublicIpv4(address)
-  if (family !== 6) return false
-
-  const normalized = address.split('%')[0].toLowerCase()
-  if (normalized.startsWith('::ffff:')) return isPublicIpv4(normalized.slice(7))
-  const [firstPart, secondPart] = normalized.split(':')
-  const first = Number.parseInt(firstPart || '0', 16)
-  const second = Number.parseInt(secondPart || '0', 16)
-  if (first < 0x2000 || first > 0x3fff) return false
-  if (first === 0x2001 && [0, 2, 0x10, 0x20, 0xdb8].includes(second)) return false
-  return first !== 0x2002
-}
 
 async function resolvePublicAddress(url: URL): Promise<{ address: string; family: number }> {
   if (!['http:', 'https:'].includes(url.protocol)) throw new ScanRequestError('Only HTTP and HTTPS websites can be scanned.')
@@ -94,6 +71,7 @@ async function requestPublicPage(url: URL, address: { address: string; family: n
         'Accept-Encoding': 'identity',
         'User-Agent': 'Mozilla/5.0 Shop-Sentinel/1.0',
       },
+      ...(trustedCaCertificates ? { ca: trustedCaCertificates } : {}),
       servername: isIP(hostname) ? undefined : hostname,
       lookup: (_lookupHostname, options, callback) => {
         if (typeof options === 'object' && options !== null && 'all' in options && options.all) {
@@ -212,11 +190,24 @@ function scanProxyPlugin(): Plugin {
         } catch (error) {
           res.statusCode = error instanceof ScanRequestError ? 400 : 502
           res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : 'Unable to fetch website.' }))
+          res.end(JSON.stringify({ ok: false, error: scanErrorMessage(error) }))
         }
       })
     },
   }
+}
+
+function scanErrorMessage(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : ''
+  if (['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_UNTRUSTED'].includes(code)) {
+    return 'TLS certificate verification failed. The website may have an incomplete certificate chain, or its certificate authority is not trusted by this computer. Check the site certificate or install your organization\'s trusted root CA, then restart the scan service. Certificate verification is not bypassed.'
+  }
+  if (['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID'].includes(code)) {
+    return 'The website certificate is expired or not yet valid. The site owner must correct its certificate before it can be scanned securely.'
+  }
+  return error instanceof Error ? error.message : 'Unable to fetch website.'
 }
 
 export default defineConfig({
