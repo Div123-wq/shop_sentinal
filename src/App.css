@@ -462,11 +462,102 @@ av button.active {
 .product-count-grid .product-count-warning strong {
   color: #aa573f;
 }
+.product-count-grid .product-count-good strong {
+  color: #228452;
+}
+.product-count-grid .product-count-mixed strong {
+  color: #a87516;
+}
 .product-assessment-note {
   margin: 9px 0 0;
   color: #667085;
   font-size: 11px;
   line-height: 1.45;
+}
+.review-coverage {
+  max-width: 760px;
+  margin-top: 10px;
+  padding: 11px 14px;
+  border: 1px solid #dce7f3;
+  border-radius: 10px;
+  background: #f5f9ff;
+}
+.review-coverage strong {
+  font-size: 12px;
+}
+.review-coverage-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.review-status {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: #e8edf5;
+  color: #475467;
+  font-size: 10px;
+  font-weight: 700;
+}
+.review-status.complaints-found {
+  background: #ffe8e2;
+  color: #a33e2c;
+}
+.review-status.no-complaints-detected {
+  background: #e3f5eb;
+  color: #176b43;
+}
+.review-status.not-enough-reviews,
+.review-status.not-assessed {
+  background: #fff0cf;
+  color: #825d12;
+}
+.review-coverage p {
+  margin: 4px 0 0;
+  color: #667085;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.review-page-link {
+  display: inline-block;
+  margin-top: 6px;
+  color: #2458a6;
+  font-size: 11px;
+  font-weight: 600;
+}
+.review-coverage.incomplete {
+  border-color: #e8d8ae;
+  background: #fffaf0;
+}
+.review-coverage.has-complaints {
+  border-color: #e8b5a8;
+  background: #fff6f4;
+}
+.review-complaint-list {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.review-complaint-list li {
+  padding: 8px;
+  border-left: 2px solid #d98462;
+  background: #fff;
+}
+.review-complaint-list p {
+  margin-top: 3px;
+}
+.review-complaint-list blockquote {
+  margin: 5px 0;
+  color: #475467;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.review-complaint-list small {
+  color: #667085;
+  font-size: 10px;
 }
 .product-warning-list {
   display: grid;
@@ -487,9 +578,74 @@ av button.active {
   color: #667085;
   overflow-wrap: anywhere;
 }
+.product-warning-list a {
+  color: #6861c8;
+  font-size: 10px;
+  text-decoration: underline;
+}
+.product-rating-list {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.product-rating-list li {
+  display: grid;
+  gap: 3px;
+  border-left: 2px solid #d5dbe6;
+  padding: 5px 8px;
+  font-size: 11px;
+}
+.product-rating-list .rating-good {
+  border-color: #4aa878;
+  background: #f2fbf6;
+}
+.product-rating-list .rating-mixed {
+  border-color: #d3a33c;
+  background: #fffaf0;
+}
+.product-rating-list .rating-low {
+  border-color: #d98462;
+  background: #fff8f4;
+}
+.product-rating-list span {
+  color: #667085;
+  overflow-wrap: anywhere;
+}
+.product-rating-list a {
+  color: #6861c8;
+  font-size: 10px;
+  text-decoration: underline;
+}
 .app.dark .product-assessment {
   background: #182234;
   border-color: #29364a;
+}
+.app.dark .review-coverage {
+  border-color: #29364a;
+  background: #182234;
+}
+.app.dark .review-coverage.incomplete {
+  border-color: #69582f;
+  background: #302a1c;
+}
+.app.dark .review-coverage.has-complaints {
+  border-color: #70443c;
+  background: #362523;
+}
+.app.dark .review-coverage p {
+  color: #c1cade;
+}
+.app.dark .review-page-link {
+  color: #8db4ff;
+}
+.app.dark .review-complaint-list li {
+  background: #202b3d;
+}
+.app.dark .review-complaint-list blockquote,
+.app.dark .review-complaint-list small {
+  color: #c1cade;
 }
 .app.dark .product-assessment-heading>span,
 .app.dark .product-warning-list li {
@@ -497,6 +653,24 @@ av button.active {
   color: #efbda9;
 }
 .app.dark .product-warning-list span {
+  color: #c1cade;
+}
+.app.dark .product-rating-list li {
+  background: #202b3d;
+}
+.app.dark .product-rating-list .rating-good {
+  border-color: #4aa878;
+  background: #1d342b;
+}
+.app.dark .product-rating-list .rating-mixed {
+  border-color: #d3a33c;
+  background: #392f1d;
+}
+.app.dark .product-rating-list .rating-low {
+  border-color: #d98462;
+  background: #3a2b2b;
+}
+.app.dark .product-rating-list span {
   color: #c1cade;
 }
 .empty {
@@ -1051,6 +1225,30 @@ av button.active {
   font-size: 10px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+.issue-location {
+  margin: 8px 0;
+  color: #536078;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.issue-location strong {
+  color: #303b52;
+}
+.issue-link {
+  display: inline-block;
+  margin-top: 6px;
+  color: #6861c8;
+  font-size: 10px;
+  font-weight: 650;
+  text-decoration: underline;
+}
+.app.dark .issue-location {
+  color: #bcc7d9;
+}
+.app.dark .issue-location strong {
+  color: #e8edf8;
 }
 .app.dark .issue-evidence {
   background: #202c41;
@@ -2682,4 +2880,119 @@ av button.active {
   .store-picker {
     display: none !important;
   }
+}
+
+.scan-assistant {
+  max-width: 760px;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid #e3e5f5;
+  border-radius: 14px;
+  background: #fff;
+}
+.scan-assistant-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.scan-assistant-heading h3 {
+  margin: 3px 0 0;
+  font-size: 15px;
+}
+.scan-assistant-heading > span {
+  color: #7669d4;
+  font-size: 22px;
+}
+.assistant-privacy-note,
+.assistant-empty {
+  color: #768197;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.assistant-privacy-note {
+  margin: 8px 0;
+}
+.assistant-messages {
+  display: grid;
+  gap: 7px;
+  max-height: 250px;
+  overflow: auto;
+  margin: 9px 0;
+}
+.assistant-empty {
+  margin: 3px 0;
+}
+.assistant-message {
+  max-width: 90%;
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: #f0f2f8;
+  color: #344057;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.assistant-message.user {
+  justify-self: end;
+  background: #ecebff;
+  color: #413d75;
+}
+.assistant-error {
+  margin: 7px 0;
+  color: #a33e2c;
+  font-size: 11px;
+}
+.assistant-form {
+  display: flex;
+  gap: 8px;
+}
+.assistant-form input {
+  min-width: 0;
+  flex: 1;
+  height: 40px;
+  border: 1px solid #dfe3ed;
+  border-radius: 9px;
+  padding: 0 11px;
+  background: #fff;
+  color: #263248;
+  font: inherit;
+  font-size: 12px;
+}
+.assistant-form input:focus-visible,
+.assistant-form button:focus-visible {
+  outline: 2px solid #7669d4;
+  outline-offset: 2px;
+}
+.assistant-form button {
+  min-width: 54px;
+  border: 0;
+  border-radius: 9px;
+  padding: 0 13px;
+  background: #655dcc;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+.assistant-form button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.app.dark .scan-assistant {
+  border-color: #29364a;
+  background: #182234;
+}
+.app.dark .assistant-message {
+  background: #202c41;
+  color: #e6ebf7;
+}
+.app.dark .assistant-message.user {
+  background: #33304e;
+  color: #e5e2ff;
+}
+.app.dark .assistant-form input {
+  border-color: #34415b;
+  background: #111827;
+  color: #eef2ff;
 }

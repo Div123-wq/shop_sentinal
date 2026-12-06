@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --experimental-strip-types --test tests/analysis.test.mjs tests/network.test.mjs tests/page-links.test.mjs",
+    "test": "node --experimental-strip-types --test tests/analysis.test.mjs tests/assistant.test.mjs tests/network.test.mjs tests/page-links.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
