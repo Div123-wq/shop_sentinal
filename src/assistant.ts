@@ -32,6 +32,13 @@ export interface AssistantRequest {
   messages: AssistantMessage[]
 }
 
+export async function retryGeminiOnServiceUnavailable(request: () => Promise<Response>): Promise<Response> {
+  const response = await request()
+  if (response.status !== 503) return response
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  return request()
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }

@@ -291,8 +291,9 @@ test('captures visible review excerpts linked from product review cards', () => 
       : null,
   }
   const document = {
+    URL: 'https://shop.example/products/item',
     body: { innerText: 'Ratings and reviews', textContent: 'Ratings and reviews' },
-    querySelectorAll: (selector) => selector === 'a[href*="/product-reviews/"]'
+    querySelectorAll: (selector) => selector === 'a[href]'
       ? [categoryLink, reviewLink]
       : [],
   }
@@ -303,6 +304,82 @@ test('captures visible review excerpts linked from product review cards', () => 
   const result = analyzePage(page({ reviewTexts: observations }), settings)
   assert.equal(result.issues.some((issue) => issue.title === 'Customer reviews report product quality problems'), true)
   assert.equal(result.issues.some((issue) => issue.title === 'Customer reviews report support problems'), true)
+})
+
+test('captures review links across common store URL patterns without reading navigation or external links', () => {
+  const makeLink = (href, innerText) => ({
+    innerText,
+    textContent: innerText,
+    getAttribute: (name) => name === 'href' ? href : null,
+    closest: () => null,
+  })
+  const reviewLinks = [
+    makeLink('/ratings-reviews-details-page?pid=123', '3.9 | 28.9K+'),
+    makeLink('/product/123/reviews/review-1', 'The product arrived damaged and was a different size.'),
+    makeLink('/customer-reviews/123?reviewId=2', 'Great item'),
+    makeLink('/product/123/reviews', 'See all 20 reviews'),
+    makeLink('/review-image?photo=1', 'Customer photo'),
+    makeLink('https://reviews.example/product/123', 'This product is broken.'),
+  ]
+  const document = {
+    URL: 'https://shop.example/product/123',
+    body: { innerText: 'Product details', textContent: 'Product details' },
+    querySelectorAll: (selector) => selector === 'a[href]' ? reviewLinks : [],
+  }
+
+  const observations = collectReviewTexts(document)
+  assert.deepEqual(observations.map((review) => review.text), [
+    'The product arrived damaged and was a different size.',
+    'Great item',
+  ])
+  const result = analyzePage(page({ reviewTexts: observations }), settings)
+  assert.equal(result.issues.some((issue) => issue.title === 'Customer reviews report product quality problems'), true)
+})
+
+test('captures review text marked with common data-review attributes', () => {
+  const reviewCard = {
+    tagName: 'DIV',
+    innerText: 'The grocery item arrived spoiled and customer support did not respond.',
+    textContent: 'The grocery item arrived spoiled and customer support did not respond.',
+    className: '',
+    id: '',
+    getAttribute: (name) => name === 'data-review-body' ? 'true' : null,
+    hasAttribute: (name) => name === 'data-review-body',
+    closest: () => null,
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  }
+  const document = {
+    URL: 'https://groceries.example/products/123',
+    body: { innerText: 'Product reviews', textContent: 'Product reviews' },
+    querySelectorAll: (selector) => selector === 'a[href]' || selector === 'script[type="application/ld+json"]'
+      ? []
+      : [reviewCard],
+  }
+
+  const observations = collectReviewTexts(document)
+  assert.equal(observations.length, 1)
+  assert.match(observations[0].text, /arrived spoiled/)
+  const result = analyzePage(page({ reviewTexts: observations }), settings)
+  assert.equal(result.issues.some((issue) => issue.title === 'Customer reviews report product quality problems'), true)
+  assert.equal(result.issues.some((issue) => issue.title === 'Customer reviews report support problems'), true)
+})
+
+test('reports grocery spoilage in reviews but respects explicit denials', () => {
+  const spoiled = analyzePage(page({
+    reviewTexts: [
+      { text: 'The fruit arrived spoiled and customer support did not respond.', location: 'Customer review · grocery listing' },
+    ],
+  }), settings)
+  const denied = analyzePage(page({
+    reviewTexts: [
+      { text: 'The fruit was not spoiled and the milk was not expired.', location: 'Customer review · grocery listing' },
+    ],
+  }), settings)
+
+  assert.equal(spoiled.issues.some((issue) => issue.title === 'Customer reviews report product quality problems'), true)
+  assert.equal(spoiled.issues.some((issue) => issue.title === 'Customer reviews report support problems'), true)
+  assert.equal(denied.issues.some((issue) => issue.category === 'Review'), false)
 })
 
 test('links to a same-site written reviews page, not an external page or review photo gallery', () => {
@@ -316,6 +393,12 @@ test('links to a same-site written reviews page, not an external page or review 
   }), settings)
 
   assert.equal(result.reviewAssessment.reviewUrl, 'https://shop.example/ratings-reviews-details-page?pid=abc')
+})
+
+test('links to an in-page reviews section when the store uses a review fragment', () => {
+  const result = analyzePage(page({ links: ['https://shop.example/item#customer-reviews'] }), settings)
+
+  assert.equal(result.reviewAssessment.reviewUrl, 'https://shop.example/item#customer-reviews')
 })
 
 test('finds complaint evidence in long review sections nested below the page heading', () => {

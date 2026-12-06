@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { sanitizeAssistantRequest } from '../src/assistant.ts'
+import { retryGeminiOnServiceUnavailable, sanitizeAssistantRequest } from '../src/assistant.ts'
 
 const validPayload = {
   context: {
@@ -61,4 +61,23 @@ test('bounds messages, issue evidence, and review excerpts before sending them u
   assert.equal(request.context.reviews.length, 12)
   assert.equal(request.context.reviews[0].text.length, 500)
   assert.equal(request.context.reviews[0].location.length, 120)
+})
+
+test('retries Gemini once on HTTP 503 but does not retry other errors', async () => {
+  let attempts = 0
+  const recovered = await retryGeminiOnServiceUnavailable(async () => {
+    attempts += 1
+    return new Response('', { status: attempts === 1 ? 503 : 200 })
+  })
+
+  assert.equal(recovered.status, 200)
+  assert.equal(attempts, 2)
+
+  attempts = 0
+  const rateLimited = await retryGeminiOnServiceUnavailable(async () => {
+    attempts += 1
+    return new Response('', { status: 429 })
+  })
+  assert.equal(rateLimited.status, 429)
+  assert.equal(attempts, 1)
 })

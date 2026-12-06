@@ -741,7 +741,7 @@ function ScanAssistant({ context, endpoint, isExtension }: { context: AssistantC
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ context, messages: nextMessages }),
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(45000),
       })
       let payload: unknown
       try {
@@ -953,7 +953,7 @@ async function fetchPageSnapshot(url: string): Promise<PageSnapshot> {
       url: parsedUrl.href,
       title: document.title || parsedUrl.hostname,
       text: text.slice(0, 12000),
-      reviewTexts: collectReviewTexts(document),
+      reviewTexts: collectReviewTexts(document, parsedUrl.href),
       headings: Array.from(document.querySelectorAll('h1,h2,h3')).map((element) => element.textContent?.trim() ?? '').filter(Boolean).slice(0, 40),
       buttons: Array.from(document.querySelectorAll('button,a')).map((element) => element.textContent?.trim() ?? '').filter(Boolean).slice(0, 80),
       links: pageLinks.map((link) => link.url),

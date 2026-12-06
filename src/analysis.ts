@@ -1,6 +1,6 @@
 import type { Issue, PageSnapshot, ProductSnapshot, RiskLevel, ScanResult, ScanSettings } from './types'
 
-export const ANALYSIS_VERSION = 18
+export const ANALYSIS_VERSION = 20
 
 const counterfeitWordingPattern = /\b(?:counterfeit|replica|(?:first|1st)[ -]?copy|knock[- ]?off|imitation|fake)\b/i
 
@@ -12,8 +12,8 @@ const reviewComplaintPatterns = [
   },
   {
     title: 'Customer reviews report product quality problems',
-    description: 'damaged, broken, defective, poor-quality, or misrepresented products',
-    pattern: /\b(?:arrived damaged|damaged|broken|defective|faulty|unusable|poor|bad|low|terrible|awful)\s+(?:product\s+)?quality\b|\b(?:damaged|broken|defective|faulty|unusable|stopped working|fell apart|poorly made|not as described|not as shown|wrong (?:item|product|size|color|colour)|counterfeit|fake|replica)\b/i,
+    description: 'damaged, spoiled, expired, defective, poor-quality, or misrepresented products',
+    pattern: /\b(?:arrived damaged|damaged|broken|defective|faulty|unusable|poor|bad|low|terrible|awful)\s+(?:product\s+)?quality\b|\b(?:damaged|broken|defective|faulty|unusable|spoiled|expired|rotten|stale|moldy|mouldy|contaminated|infested|leaking|stopped working|fell apart|poorly made|not as described|not as shown|wrong (?:item|product|size|color|colour)|counterfeit|fake|replica)\b/i,
   },
   {
     title: 'Customer reviews report refund or return problems',
@@ -23,7 +23,7 @@ const reviewComplaintPatterns = [
   {
     title: 'Customer reviews report support problems',
     description: 'unresponsive or unhelpful customer service or sellers',
-    pattern: /\b(?:customer service|customer support|customer care|support team|seller|merchant)\b.{0,70}\b(?:ignored|unresponsive|rude|unhelpful|never responded|never replied|no response|no reply|no one (?:responded|replied)|nobody (?:responded|replied)|not responding)\b|\b(?:ignored|unresponsive|rude|unhelpful|never responded|never replied|no response|no reply|no one (?:responded|replied)|nobody (?:responded|replied)|not responding)\b.{0,70}\b(?:customer service|customer support|customer care|support team|seller|merchant|email|message)\b|\b(?:can't|cannot|unable to|no way to)\s+(?:reach|contact|get hold of)\b.{0,60}\b(?:support|seller|customer service|customer care)\b/i,
+    pattern: /\b(?:customer service|customer support|customer care|support team|seller|merchant)\b.{0,70}\b(?:ignored|unresponsive|rude|unhelpful|never responded|never replied|didn't respond|did not respond|didn't reply|did not reply|no response|no reply|no one (?:responded|replied)|nobody (?:responded|replied)|not responding)\b|\b(?:ignored|unresponsive|rude|unhelpful|never responded|never replied|didn't respond|did not respond|didn't reply|did not reply|no response|no reply|no one (?:responded|replied)|nobody (?:responded|replied)|not responding)\b.{0,70}\b(?:customer service|customer support|customer care|support team|seller|merchant|email|message)\b|\b(?:can't|cannot|unable to|no way to)\s+(?:reach|contact|get hold of)\b.{0,60}\b(?:support|seller|customer service|customer care)\b/i,
   },
 ]
 
@@ -49,7 +49,8 @@ function findReviewPageUrl(links: string[], origin: string): string | undefined 
   for (const link of links) {
     try {
       const candidate = new URL(link, origin)
-      if (candidate.origin !== origin || !/(?:review|rating)/i.test(candidate.pathname) || /(?:image|photo)/i.test(candidate.pathname)) continue
+      const target = `${candidate.pathname} ${candidate.search} ${candidate.hash}`
+      if (candidate.origin !== origin || !/(?:review|rating|feedback|comment)/i.test(target) || /(?:image|photo)/i.test(target)) continue
       if (['aid', 'cat', 'vert'].some((parameter) => candidate.searchParams.has(parameter))) continue
       return candidate.href
     } catch {
@@ -63,7 +64,7 @@ function reviewMentionsProblem(text: string, pattern: RegExp): boolean {
   const match = pattern.exec(text)
   if (!match || match.index === undefined) return false
   const beforeMatch = text.slice(0, match.index)
-  const negatedInMatch = /\b(?:not|isn't|wasn't|aren't|weren't|without|never|won't|will not|don't|doesn't|didn't|can't|cannot)\s+(?:(?:very|really|too|ever)\s+)?(?:late|delayed|slow|missing|damaged|broken|defective|faulty|poor|bad|low|wrong|ignored|unresponsive|rude|unhelpful)\b/i.test(match[0])
+  const negatedInMatch = /\b(?:not|isn't|wasn't|aren't|weren't|without|never|won't|will not|don't|doesn't|didn't|can't|cannot)\s+(?:(?:very|really|too|ever)\s+)?(?:late|delayed|slow|missing|damaged|broken|defective|faulty|spoiled|expired|rotten|stale|moldy|mouldy|contaminated|infested|leaking|poor|bad|low|wrong|ignored|unresponsive|rude|unhelpful)\b/i.test(match[0])
   const negatedBeforeMatch = /\b(?:not|isn't|wasn't|aren't|weren't|without|never|won't|will not|don't|doesn't|didn't|can't|cannot)\s+(?:\w+\s+){0,2}$/i.test(beforeMatch)
   return !negatedInMatch && !negatedBeforeMatch
 }

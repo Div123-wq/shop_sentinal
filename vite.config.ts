@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import * as tls from 'node:tls'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
-import { sanitizeAssistantRequest } from './src/assistant.ts'
+import { retryGeminiOnServiceUnavailable, sanitizeAssistantRequest } from './src/assistant.ts'
 import { isPublicAddress } from './src/network.ts'
 
 const MAX_SCAN_BYTES = 2 * 1024 * 1024
@@ -283,10 +283,10 @@ function assistantApiPlugin(apiKey: string, model: string, extensionId: string):
 
       let response: Response
       try {
-        response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        const requestGemini = () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(20000),
           body: JSON.stringify({
             systemInstruction: {
               parts: [{
@@ -307,6 +307,7 @@ function assistantApiPlugin(apiKey: string, model: string, extensionId: string):
             generationConfig: { temperature: 0.2, maxOutputTokens: 700 },
           }),
         })
+        response = await retryGeminiOnServiceUnavailable(requestGemini)
       } catch (error) {
         const timedOut = error instanceof Error && error.name === 'TimeoutError'
         throw new AssistantRequestError(502, timedOut ? 'Gemini took too long to respond. Please try again.' : 'Gemini could not be reached. Check the connection and try again.')
@@ -315,6 +316,7 @@ function assistantApiPlugin(apiKey: string, model: string, extensionId: string):
       if (!response.ok) {
         if (response.status === 429) throw new AssistantRequestError(429, 'Gemini is temporarily rate-limited. Please try again shortly.')
         if (response.status === 400 || response.status === 403) throw new AssistantRequestError(502, 'Gemini rejected the request. Check the API key and Gemini API access.')
+        if (response.status === 503) throw new AssistantRequestError(503, 'Gemini is temporarily unavailable after a retry. Please try again shortly.')
         throw new AssistantRequestError(502, `Gemini returned an error (HTTP ${response.status}).`)
       }
 
